@@ -1,13 +1,24 @@
 node_modules/
 .next/
+out/
+publish/
+*.tsbuildinfo
+
+# Environment secrets
 .env
 .env.*
 !.env.example
-coverage/
-*.log
 
-# .NET build outputs
+# .NET
 **/bin/
 **/obj/
 .vs/
 TestResults/
+
+# Logs
+*.log
+coverage/
+
+# Visual Studio
+*.user
+*.suo

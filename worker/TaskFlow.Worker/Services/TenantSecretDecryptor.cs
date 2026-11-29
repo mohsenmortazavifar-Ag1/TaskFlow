@@ -46,7 +46,7 @@ public sealed class TenantSecretDecryptor(
         {
             try
             {
-                key = Convert.FromBase64String(config.KeyBase64.Trim());
+                key = Convert.FromHexString(config.KeyBase64.Trim());
             }
             catch (FormatException ex)
             {
