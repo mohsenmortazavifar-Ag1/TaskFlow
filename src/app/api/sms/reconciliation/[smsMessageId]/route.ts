@@ -41,7 +41,7 @@ export async function POST(request: Request, context: Context) {
     const current = await new sql.Request(transaction)
       .input("smsMessageId", sql.BigInt, smsMessageId)
       .query(`
-        SELECT SmsMessageId, TenantId, SubmissionState, WalletState
+        SELECT SmsMessageId, TenantId, SubmissionState, WalletState, WalletReservationId
         FROM dbo.SmsMessages WITH (UPDLOCK, HOLDLOCK)
         WHERE SmsMessageId = @smsMessageId;
       `);
@@ -50,7 +50,7 @@ export async function POST(request: Request, context: Context) {
       await transaction.rollback();
       return NextResponse.json({ error: "SMS message not found." }, { status: 404 });
     }
-    if (row.SubmissionState !== 4 || row.WalletState !== 4) {
+    if (row.SubmissionState !== 4 || row.WalletState !== 4 || row.WalletReservationId == null) {
       await transaction.rollback();
       return NextResponse.json({ error: "SMS is not in the ambiguous review state." }, { status: 409 });
     }
