@@ -91,7 +91,7 @@ public sealed class TenantSmsLogSyncService(
                     var status = MapTenantStatus(log.SubmissionState, log.DeliveryState, log.EventType);
                     var errorMessage = IsErrorEvent(log.EventType) ? log.Description :
                         (log.SubmissionState == 4 || log.DeliveryState is 4 or 5 ? log.LastError : null);
-                    var sentAt = log.AcceptedAt ?? (status == "Pending" ? null : DateTime.UtcNow);
+                    var sentAt = log.AcceptedAt;
 
                     await using (var upsert = new SqlCommand("""
                         UPDATE notification.SmsLogs WITH (UPDLOCK, SERIALIZABLE)
