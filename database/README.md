@@ -18,6 +18,8 @@ Run the bootstrap scripts in this order:
 6. `008_sms_idempotency_billing_foundation.sql` — SMS idempotency and billing snapshot foundation.
 7. `009_sms_tenant_database_reference.sql` — tenant database references.
 8. `010_sms_tenant_log_outbox.sql` — durable tenant SMS log synchronization.
+9. `011_archive_legacy_central_reminders.sql` — only when legacy central reminder tables exist (see warning below).
+10. `012_sms_wallet_billing_execution.sql` — message-level pricing snapshot and wallet reservation/finalization state.
 
 Files 005 and 007 are historical central Reminder migrations. They are not part of a fresh installation because Reminder ownership moved to tenant operational databases.
 
@@ -26,6 +28,9 @@ Files 005 and 007 are historical central Reminder migrations. They are not part 
 - Do not rerun bootstrap scripts blindly against a populated database.
 - Apply only central migrations missing from that database, after reviewing the existing schema and release notes.
 - `011_archive_legacy_central_reminders.sql` is only for databases where the old central Reminder projection/sync migrations (005 and/or 007) were previously applied. First verify that required Reminder data has been moved to the owning tenant database. The archive migration preserves the old tables under archive names; it is not part of fresh setup.
+- `012_sms_wallet_billing_execution.sql` adds operational billing snapshot and reconciliation fields to the existing `dbo.SmsMessages` table. It does not create a parallel SMS usage table.
+- The authoritative wallet balances and immutable financial ledger live in `Repair_Master`, not in TaskFlow. Apply the managerProject master migration before enabling billing.
+- TaskFlow Worker setting `SmsBilling:Enabled` must remain `false` until the Repair_Master migration, base tariffs, tenant wallets and a test top-up are ready. Enable it only after end-to-end verification.
 - Keep the historical files 005 and 007 unchanged. Their presence in Git does not mean they should be executed in the current architecture.
 
 ## 2. Tenant operational databases
