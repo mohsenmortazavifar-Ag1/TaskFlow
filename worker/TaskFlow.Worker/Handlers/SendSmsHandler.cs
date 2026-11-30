@@ -282,6 +282,11 @@ public sealed class SendSmsHandler(
                 if (!reservation.Success)
                 {
                     var error = reservation.ErrorCode ?? "WalletReservationFailed";
+                    var isInsufficientBalance = error.StartsWith("InsufficientBalance", StringComparison.OrdinalIgnoreCase);
+                    var eventType = isInsufficientBalance ? "InsufficientBalance" : "WalletReservationFailed";
+                    var userDescription = isInsufficientBalance
+                        ? "اعتبار کیف پول پیامک کافی نیست. لطفاً کیف پول پیامک را شارژ کنید. پس از تأیید شارژ و کافی‌شدن موجودی، پیامک به‌صورت خودکار برای ارسال مجدد در صف قرار می‌گیرد."
+                        : "رزرو اعتبار کیف پول پیامک انجام نشد. لطفاً موجودی کیف پول و وضعیت آن را بررسی کنید یا با پشتیبانی تماس بگیرید.";
                     await using var failBilling = new SqlCommand("""
                         UPDATE dbo.SmsMessages
                         SET BillingStatus = 3,
@@ -289,9 +294,11 @@ public sealed class SendSmsHandler(
                             WalletLastError = @Error
                         WHERE SmsMessageId = @SmsMessageId AND TenantId = @TenantId;
                         INSERT dbo.SmsLogs(SmsMessageId, ProviderCode, EventType, Description)
-                        VALUES(@SmsMessageId, @ProviderCode, N'InsufficientBalance', @Error);
+                        VALUES(@SmsMessageId, @ProviderCode, @EventType, @Description);
                         """, connection);
                     failBilling.Parameters.Add("@Error", SqlDbType.NVarChar, 1000).Value = error;
+                    failBilling.Parameters.Add("@EventType", SqlDbType.NVarChar, 50).Value = eventType;
+                    failBilling.Parameters.Add("@Description", SqlDbType.NVarChar, 1000).Value = userDescription;
                     failBilling.Parameters.Add("@SmsMessageId", SqlDbType.BigInt).Value = sms.SmsMessageId;
                     failBilling.Parameters.Add("@TenantId", SqlDbType.BigInt).Value = sms.TenantId;
                     failBilling.Parameters.Add("@ProviderCode", SqlDbType.NVarChar, 100).Value =
