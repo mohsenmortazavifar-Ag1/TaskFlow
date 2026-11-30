@@ -163,7 +163,7 @@ public sealed class TenantSmsLogSyncService(
 
         // SubmissionUnknown is the only current event where provider acceptance itself
         // is ambiguous. Keep it Pending; delivery uncertainty after Accepted remains Sent. 
-        "SubmissionUnknown" => "Pending",
+        "SubmissionUnknown" or "BillingRetryQueued" => "Pending",
 
         // Unknown events must not be silently assigned a misleading lifecycle status.
         _ => throw new InvalidOperationException(
