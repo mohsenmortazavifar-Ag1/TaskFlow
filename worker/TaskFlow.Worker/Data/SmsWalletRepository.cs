@@ -124,7 +124,7 @@ public sealed class SmsWalletRepository(IOptions<TenantRegistryOptions> options)
         return reader.GetInt64(1);
     }
 
-    private static Guid CreateReservationId(long tenantId, long smsMessageId)
+    public static Guid CreateReservationId(long tenantId, long smsMessageId)
     {
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes($"sms-wallet:{tenantId}:{smsMessageId}"));
         return new Guid(bytes.AsSpan(0, 16));
