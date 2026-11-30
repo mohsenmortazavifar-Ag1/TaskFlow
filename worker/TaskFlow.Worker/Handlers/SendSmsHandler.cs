@@ -284,7 +284,9 @@ public sealed class SendSmsHandler(
                     var error = reservation.ErrorCode ?? "WalletReservationFailed";
                     await using var failBilling = new SqlCommand("""
                         UPDATE dbo.SmsMessages
-                        SET BillingStatus = 3, WalletLastError = @Error
+                        SET BillingStatus = 3,
+                            BillingRetryAfter = DATEADD(MINUTE, 5, SYSUTCDATETIME()),
+                            WalletLastError = @Error
                         WHERE SmsMessageId = @SmsMessageId AND TenantId = @TenantId;
                         INSERT dbo.SmsLogs(SmsMessageId, ProviderCode, EventType, Description)
                         VALUES(@SmsMessageId, @ProviderCode, N'InsufficientBalance', @Error);

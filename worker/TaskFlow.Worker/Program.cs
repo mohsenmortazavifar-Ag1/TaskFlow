@@ -53,6 +53,8 @@ builder.Services.AddSingleton<TenantDatabaseLock>();
 builder.Services.AddSingleton<TenantOutboxRepository>();
 builder.Services.AddSingleton<CentralJobPublisher>();
 builder.Services.AddHostedService<OutboxDispatcherService>();
+// Requeue messages that were paused only because the SMS wallet lacked available credit.
+builder.Services.AddHostedService<SmsInsufficientBalanceRetryService>();
 // Reminder definitions and execution cursors are tenant-owned; do not register central projection/scheduler.
 builder.Services.AddHostedService<TenantReminderSchedulerService>();
 // Central SMS delivery events are mirrored to the owning tenant DB with durable retries.

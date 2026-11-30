@@ -19,6 +19,22 @@ public sealed class SmsWalletRepository(IOptions<TenantRegistryOptions> options)
             ? options.Value.ConnectionString
             : throw new InvalidOperationException("TenantRegistry:ConnectionString is required for SMS wallet access.");
 
+    public async Task<long> GetAvailableBalanceAsync(long tenantId, CancellationToken ct)
+    {
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var command = new SqlCommand("""
+            SELECT CASE WHEN IsEnabled = 1
+                THEN (PaidBalanceToman - PaidReservedToman) + (BonusBalanceToman - BonusReservedToman)
+                ELSE 0 END
+            FROM dbo.SmsWallets
+            WHERE TenantId = @TenantId;
+            """, connection);
+        command.Parameters.Add("@TenantId", SqlDbType.BigInt).Value = tenantId;
+        var value = await command.ExecuteScalarAsync(ct);
+        return value is null or DBNull ? 0 : Convert.ToInt64(value);
+    }
+
     public async Task<SmsPricingProfile> GetActivePricingProfileAsync(CancellationToken ct)
     {
         await using var connection = new SqlConnection(ConnectionString);
@@ -141,5 +157,4 @@ public sealed class SmsWalletRepository(IOptions<TenantRegistryOptions> options)
             throw new InvalidOperationException($"SMS wallet {action.ToLowerInvariant()} did not complete.");
         return reader.GetInt64(1);
     }
-
 }
