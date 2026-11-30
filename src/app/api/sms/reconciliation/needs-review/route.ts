@@ -17,10 +17,11 @@ export async function GET(request: Request) {
       .input("size", sql.Int, pageSize)
       .query(`
         SELECT SmsMessageId, TenantId, Mobile, Message, ProviderCode, ProviderMessageId,
-               SubmissionState, WalletState, TenantChargeToman, WalletLastError,
+               SubmissionState, DeliveryState, WalletState, TenantChargeToman, WalletLastError,
                SubmissionStartedAt, CreatedAt
         FROM dbo.SmsMessages
-        WHERE SubmissionState = 4
+        WHERE (SubmissionState = 4 OR (SubmissionState = 2 AND DeliveryState IN (4,5)))
+          AND WalletState IN (1,4)
         ORDER BY SubmissionStartedAt, SmsMessageId
         OFFSET @offset ROWS FETCH NEXT @size ROWS ONLY;
       `);
@@ -29,6 +30,6 @@ export async function GET(request: Request) {
     });
   } catch (error) {
     console.error("GET SMS needs-review queue failed", error);
-    return NextResponse.json({ error: "Could not load ambiguous SMS submissions." }, { status: 503 });
+    return NextResponse.json({ error: "Could not load ambiguous SMS delivery or submission states." }, { status: 503 });
   }
 }
