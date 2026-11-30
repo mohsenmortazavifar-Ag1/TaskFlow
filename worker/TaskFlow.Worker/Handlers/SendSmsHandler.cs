@@ -21,6 +21,7 @@ public sealed class SendSmsHandler(
     TenantDatabaseLock tenantLock,
     ISmsGateway gateway,
     IOptions<SmsDeliveryOptions> deliveryOptions,
+    IOptions<SmsBillingOptions> billingOptions,
     ILogger<SendSmsHandler> logger) : IJobHandler
 {
     public string JobType => "SendSms";
@@ -171,6 +172,8 @@ public sealed class SendSmsHandler(
             return;
         }
 
+        if (billingOptions.Value.Enabled || walletState != 0 || walletReservationId.HasValue || tenantChargeToman.HasValue)
+        {
         if (walletState != 5) // 5 = explicitly exempt/free message.
         {
             if (walletState == 1 &&
@@ -297,6 +300,7 @@ public sealed class SendSmsHandler(
                     throw new InvalidOperationException("SMS wallet reservation could not be linked to the TaskFlow message.");
                 walletState = 1;
             }
+        }
         }
 
         await using (var claim = new SqlCommand("""
