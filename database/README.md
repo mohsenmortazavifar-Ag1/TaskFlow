@@ -18,8 +18,7 @@ Run the bootstrap scripts in this order:
 6. `008_sms_idempotency_billing_foundation.sql` — SMS idempotency and billing snapshot foundation.
 7. `009_sms_tenant_database_reference.sql` — tenant database references.
 8. `010_sms_tenant_log_outbox.sql` — durable tenant SMS log synchronization.
-9. `011_archive_legacy_central_reminders.sql` — only when legacy central reminder tables exist (see warning below).
-10. `012_sms_wallet_billing_execution.sql` — message-level pricing snapshot and wallet reservation/finalization state.
+9. `012_sms_wallet_billing_execution.sql` — message-level pricing snapshot and wallet reservation/finalization state.
 
 Files 005 and 007 are historical central Reminder migrations. They are not part of a fresh installation because Reminder ownership moved to tenant operational databases.
 
