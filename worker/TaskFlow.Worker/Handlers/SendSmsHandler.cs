@@ -150,7 +150,42 @@ public sealed class SendSmsHandler(
         gateway.Validate(sms);
 
         Guid? activeReservationId = walletReservationId;
-        if (walletState is 2 or 3 or 4)
+        if (walletState == 3)
+        {
+            // A confirmed provider rejection released the prior hold. If an operator
+            // explicitly requeues this logical message, it gets a fresh reservation ID.
+            var nextReservationId = Guid.NewGuid();
+            await using var resetReleased = new SqlCommand("""
+                UPDATE dbo.SmsMessages
+                SET WalletState = 0,
+                    WalletReservationId = @NewReservationId,
+                    WalletTransactionId = NULL,
+                    WalletReservedAt = NULL,
+                    WalletFinalizedAt = NULL,
+                    WalletNextRetryAt = NULL,
+                    WalletLastError = NULL
+                WHERE SmsMessageId = @SmsMessageId
+                  AND TenantId = @TenantId
+                  AND SubmissionState = 0
+                  AND WalletState = 3;
+                """, connection);
+            resetReleased.Parameters.Add("@NewReservationId", SqlDbType.UniqueIdentifier).Value = nextReservationId;
+            resetReleased.Parameters.Add("@SmsMessageId", SqlDbType.BigInt).Value = sms.SmsMessageId;
+            resetReleased.Parameters.Add("@TenantId", SqlDbType.BigInt).Value = sms.TenantId;
+            if (await resetReleased.ExecuteNonQueryAsync(cancellationToken) == 1)
+            {
+                walletState = 0;
+                walletReservationId = nextReservationId;
+                activeReservationId = nextReservationId;
+            }
+            else
+            {
+                logger.LogWarning("SMS {SmsMessageId} was not re-reserved because its state changed.", sms.SmsMessageId);
+                return;
+            }
+        }
+
+        if (walletState is 2 or 4)
         {
             logger.LogWarning(
                 "Skipping SMS message {SmsMessageId}: wallet state {WalletState} is terminal or requires reconciliation.",
@@ -174,7 +209,7 @@ public sealed class SendSmsHandler(
                 var tariff = await wallet.GetPricingAsync(sms.TenantId, encoding, activeProfile.ProfileVersion, cancellationToken);
                 var snapshot = SmsPricingCalculator.Calculate(
                     sms.Message, tariff.Profile, tariff.PricingVersion, tariff.PricePerSegmentToman);
-                var reservationId = SmsWalletRepository.CreateReservationId(sms.TenantId, sms.SmsMessageId);
+                var reservationId = Guid.NewGuid();
 
                 await using var savePricing = new SqlCommand("""
                     UPDATE dbo.SmsMessages
@@ -242,7 +277,8 @@ public sealed class SendSmsHandler(
             else
             {
                 var reservation = await wallet.ReserveAsync(
-                    sms.TenantId, sms.SmsMessageId, tenantChargeToman.Value, cancellationToken);
+                    sms.TenantId, sms.SmsMessageId, walletReservationId!.Value,
+                    tenantChargeToman.Value, cancellationToken);
                 if (!reservation.Success)
                 {
                     var error = reservation.ErrorCode ?? "WalletReservationFailed";
