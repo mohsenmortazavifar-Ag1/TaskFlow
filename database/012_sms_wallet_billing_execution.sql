@@ -14,6 +14,9 @@ GO
 IF COL_LENGTH(N'dbo.SmsMessages', N'CharacterCount') IS NULL
     ALTER TABLE dbo.SmsMessages ADD CharacterCount INT NULL;
 GO
+IF COL_LENGTH(N'dbo.SmsMessages', N'EncodedUnitCount') IS NULL
+    ALTER TABLE dbo.SmsMessages ADD EncodedUnitCount INT NULL;
+GO
 IF COL_LENGTH(N'dbo.SmsMessages', N'TenantChargeToman') IS NULL
     ALTER TABLE dbo.SmsMessages ADD TenantChargeToman BIGINT NULL;
 GO
@@ -83,6 +86,7 @@ IF NOT EXISTS
             AND (EstimatedProviderCostToman IS NULL OR EstimatedProviderCostToman >= 0)
             AND (ActualProviderCostToman IS NULL OR ActualProviderCostToman >= 0)
             AND (CharacterCount IS NULL OR CharacterCount >= 0)
+            AND (EncodedUnitCount IS NULL OR EncodedUnitCount >= 0)
             AND (SegmentCount IS NULL OR SegmentCount >= 0)
         );
 GO
