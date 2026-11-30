@@ -182,7 +182,7 @@ public sealed class TenantSmsLogSyncService(
         "ProviderRejected" or "SubmissionUnknown" or "Undelivered" or
         "DeliveryUnknown" or "DeliveryUnconfirmed" or "DeliveryCheckUnconfirmed" or
         "ReminderCancelled" or "InsufficientBalance" or "WalletReleased" or "WalletNeedsReview" or
-        "ManualSubmissionConfirmedRejected";
+        "ManualSubmissionConfirmedRejected" or "WalletReservationFailed";
 
     private async Task DeferTenantLogsAsync(long tenantDatabaseId, int delayMinutes, string error, CancellationToken ct)
     {
