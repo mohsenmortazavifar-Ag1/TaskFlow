@@ -290,7 +290,7 @@ public sealed class SendSmsHandler(
                     await using var failBilling = new SqlCommand("""
                         UPDATE dbo.SmsMessages
                         SET BillingStatus = 3,
-                            BillingRetryAfter = DATEADD(MINUTE, 5, SYSUTCDATETIME()),
+                            BillingRetryAfter = DATEADD(SECOND, 30, SYSUTCDATETIME()),
                             WalletLastError = @Error
                         WHERE SmsMessageId = @SmsMessageId AND TenantId = @TenantId;
                         INSERT dbo.SmsLogs(SmsMessageId, ProviderCode, EventType, Description)
