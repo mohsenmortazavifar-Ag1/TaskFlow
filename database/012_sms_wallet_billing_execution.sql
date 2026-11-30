@@ -50,6 +50,9 @@ GO
 IF COL_LENGTH(N'dbo.SmsMessages', N'WalletLastError') IS NULL
     ALTER TABLE dbo.SmsMessages ADD WalletLastError NVARCHAR(1000) NULL;
 GO
+IF COL_LENGTH(N'dbo.SmsMessages', N'WalletNextRetryAt') IS NULL
+    ALTER TABLE dbo.SmsMessages ADD WalletNextRetryAt DATETIME2(3) NULL;
+GO
 
 IF NOT EXISTS
 (
@@ -98,7 +101,7 @@ IF NOT EXISTS
       AND name = N'IX_SmsMessages_WalletRecovery'
 )
     CREATE INDEX IX_SmsMessages_WalletRecovery
-        ON dbo.SmsMessages(WalletState, CreatedAt, SmsMessageId)
+        ON dbo.SmsMessages(WalletState, WalletNextRetryAt, CreatedAt, SmsMessageId)
         INCLUDE(TenantId, TenantDatabaseId, WalletReservationId, TenantChargeToman, WalletTransactionId)
         WHERE WalletState IN(1,4);
 GO
