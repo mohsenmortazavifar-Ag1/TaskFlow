@@ -482,7 +482,7 @@ public sealed class SendSmsHandler(
                 WalletFinalizedAt = CASE WHEN @WalletState IN (2,3) THEN SYSUTCDATETIME() ELSE WalletFinalizedAt END,
                 WalletLastError = @Error,
                 WalletNextRetryAt = CASE WHEN @WalletState IN (2,3,5) THEN NULL ELSE WalletNextRetryAt END,
-                BillingStatus = CASE WHEN @WalletState = 2 THEN 2 ELSE BillingStatus END
+                BillingStatus = CASE WHEN @WalletState = 2 THEN 2 WHEN @WalletState = 5 THEN 4 ELSE BillingStatus END
             WHERE SmsMessageId = @SmsMessageId AND TenantId = @TenantId;
 
             INSERT dbo.SmsLogs(SmsMessageId, ProviderCode, EventType, Description)
