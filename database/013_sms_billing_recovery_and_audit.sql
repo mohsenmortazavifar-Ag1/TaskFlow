@@ -45,3 +45,24 @@ IF NOT EXISTS
 GO
 /* ActualProviderCostToman is populated only from a provider statement/invoice import.
    No amount is inferred from tenant tariffs or from delivery status. */
+
+IF OBJECT_ID(N'dbo.SmsProviderCostImports', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.SmsProviderCostImports
+    (
+        SmsProviderCostImportId BIGINT IDENTITY(1,1) NOT NULL
+            CONSTRAINT PK_SmsProviderCostImports PRIMARY KEY,
+        SmsMessageId BIGINT NOT NULL,
+        ActualProviderCostToman BIGINT NOT NULL,
+        Source NVARCHAR(50) NOT NULL,
+        Reference NVARCHAR(200) NOT NULL,
+        ImportedAt DATETIME2(3) NOT NULL CONSTRAINT DF_SmsProviderCostImports_ImportedAt DEFAULT(SYSUTCDATETIME()),
+        CONSTRAINT FK_SmsProviderCostImports_SmsMessage
+            FOREIGN KEY(SmsMessageId) REFERENCES dbo.SmsMessages(SmsMessageId),
+        CONSTRAINT UQ_SmsProviderCostImports_SmsMessage UNIQUE(SmsMessageId),
+        CONSTRAINT CK_SmsProviderCostImports_Amount CHECK(ActualProviderCostToman >= 0),
+        CONSTRAINT CK_SmsProviderCostImports_Source
+            CHECK(Source IN(N'ParsGreenStatement',N'ParsGreenInvoice',N'ProviderSettlement'))
+    );
+END;
+GO
