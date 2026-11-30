@@ -98,9 +98,7 @@ public sealed class SendSmsHandler(
         await using var read = new SqlCommand("""
             SELECT m.SmsMessageId, m.TenantId, m.Mobile, m.Message,
                    s.ProviderCode, s.SenderNumber, s.IsEnabled, m.SubmissionState,
-                   m.WalletState, m.WalletReservationId, m.TenantChargeToman, m.Encoding,
-                   m.CharacterCount, m.EncodedUnitCount, m.SegmentCount,
-                   m.PricingVersion, m.PricingProfileVersion
+                   m.WalletState, m.WalletReservationId, m.TenantChargeToman
             FROM dbo.SmsMessages AS m
             LEFT JOIN dbo.TenantSmsSettings AS s ON s.TenantId = m.TenantId
             WHERE m.SmsMessageId = @SmsMessageId AND m.TenantId = @TenantId;
@@ -114,12 +112,6 @@ public sealed class SendSmsHandler(
         byte walletState;
         Guid? walletReservationId;
         long? tenantChargeToman;
-        string? storedEncoding;
-        int? storedCharacterCount;
-        int? storedEncodedUnitCount;
-        int? storedSegmentCount;
-        string? storedPricingVersion;
-        string? storedPricingProfileVersion;
         await using (var reader = await read.ExecuteReaderAsync(cancellationToken))
         {
             if (!await reader.ReadAsync(cancellationToken))
@@ -138,12 +130,6 @@ public sealed class SendSmsHandler(
             walletState = reader.GetByte(8);
             walletReservationId = reader.IsDBNull(9) ? null : reader.GetGuid(9);
             tenantChargeToman = reader.IsDBNull(10) ? null : reader.GetInt64(10);
-            storedEncoding = reader.IsDBNull(11) ? null : reader.GetString(11);
-            storedCharacterCount = reader.IsDBNull(12) ? null : reader.GetInt32(12);
-            storedEncodedUnitCount = reader.IsDBNull(13) ? null : reader.GetInt32(13);
-            storedSegmentCount = reader.IsDBNull(14) ? null : reader.GetInt32(14);
-            storedPricingVersion = reader.IsDBNull(15) ? null : reader.GetString(15);
-            storedPricingProfileVersion = reader.IsDBNull(16) ? null : reader.GetString(16);
         }
 
         // Any non-pending state is a hard no-resend guard. Sending/Unknown requires
