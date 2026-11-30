@@ -41,6 +41,7 @@ builder.Services.AddHostedService<WorkerHeartbeatService>(sp => sp.GetRequiredSe
 builder.Services.AddHostedService<QueuePollingWorker>();
 builder.Services.AddHostedService<ExpiredJobRecoveryService>();
 builder.Services.AddHostedService<SmsDeliveryPollingService>();
+builder.Services.AddHostedService<SmsWalletReconciliationService>();
 
 // Tenant Outbox Dispatcher, Reminder Scheduler and queue consumers share this Worker process.
 builder.Services.AddSingleton<ITenantSecretDecryptor, TenantSecretDecryptor>();
