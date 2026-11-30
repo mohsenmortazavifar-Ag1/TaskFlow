@@ -29,8 +29,8 @@ public static class SmsPricingCalculator
     public static string DetectEncoding(string message)
     {
         var basic = new HashSet<int>(Gsm7Basic.EnumerateRunes().Select(r => r.Value));
-        const string extensionCharacters = "^{}\\\\[~]|€";
-        var extension = new HashSet<int>(extensionCharacters.EnumerateRunes().Select(r => r.Value)) { '\\f' };
+        const string extensionCharacters = "^{}\\[~]|€";
+        var extension = new HashSet<int>(extensionCharacters.EnumerateRunes().Select(r => r.Value)) { '\f' };
         foreach (var rune in message.EnumerateRunes())
             if (!basic.Contains(rune.Value) && !extension.Contains(rune.Value))
                 return "UCS2";
