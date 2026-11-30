@@ -45,6 +45,7 @@ builder.Services.AddHostedService<SmsDeliveryPollingService>();
 // Tenant Outbox Dispatcher, Reminder Scheduler and queue consumers share this Worker process.
 builder.Services.AddSingleton<ITenantSecretDecryptor, TenantSecretDecryptor>();
 builder.Services.AddSingleton<TenantRegistryRepository>();
+builder.Services.AddSingleton<SmsWalletRepository>();
 builder.Services.AddSingleton<TenantSqlConnectionFactory>();
 builder.Services.AddSingleton<TenantDatabaseLock>();
 builder.Services.AddSingleton<TenantOutboxRepository>();
