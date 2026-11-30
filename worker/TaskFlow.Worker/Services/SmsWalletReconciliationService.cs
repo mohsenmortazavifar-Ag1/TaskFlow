@@ -5,8 +5,8 @@ using TaskFlow.Worker.Data;
 namespace TaskFlow.Worker.Services;
 
 /// <summary>
-/// Reconciles the unavoidable cross-database gap between TaskFlow submission state
-/// and the Repair_Master wallet ledger. Finalization procedures are idempotent.
+/// Captures only provider-confirmed delivered messages and releases only definitively
+/// rejected or undelivered submissions. Ambiguous delivery remains reserved. Finalization procedures are idempotent.
 /// </summary>
 public sealed class SmsWalletReconciliationService(
     JobRepository jobs,
@@ -14,7 +14,7 @@ public sealed class SmsWalletReconciliationService(
     ILogger<SmsWalletReconciliationService> logger) : BackgroundService
 {
     private sealed record PendingFinalization(
-        long SmsMessageId, long TenantId, Guid ReservationId, byte SubmissionState);
+        long SmsMessageId, long TenantId, Guid ReservationId, byte SubmissionState, byte DeliveryState);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -36,10 +36,10 @@ public sealed class SmsWalletReconciliationService(
         var pending = new List<PendingFinalization>();
         await using (var connection = await jobs.OpenConnectionAsync(ct))
         await using (var command = new SqlCommand("""
-            SELECT TOP (100) SmsMessageId, TenantId, WalletReservationId, SubmissionState
+            SELECT TOP (100) SmsMessageId, TenantId, WalletReservationId, SubmissionState, DeliveryState
             FROM dbo.SmsMessages
             WHERE WalletState IN (1,4)
-              AND SubmissionState IN (2,3)
+              AND (SubmissionState = 3 OR (SubmissionState = 2 AND DeliveryState IN (2,3)))
               AND WalletReservationId IS NOT NULL
               AND (WalletNextRetryAt IS NULL OR WalletNextRetryAt <= SYSUTCDATETIME())
             ORDER BY COALESCE(WalletReservedAt, CreatedAt), SmsMessageId;
@@ -48,13 +48,13 @@ public sealed class SmsWalletReconciliationService(
             await using var reader = await command.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
                 pending.Add(new PendingFinalization(
-                    reader.GetInt64(0), reader.GetInt64(1), reader.GetGuid(2), reader.GetByte(3)));
+                    reader.GetInt64(0), reader.GetInt64(1), reader.GetGuid(2), reader.GetByte(3), reader.GetByte(4)));
         }
 
         foreach (var item in pending)
         {
             ct.ThrowIfCancellationRequested();
-            var capture = item.SubmissionState == 2;
+            var capture = item.SubmissionState == 2 && item.DeliveryState == 2;
             try
             {
                 var transactionId = await wallet.FinalizeAsync(item.ReservationId, capture, ct);
@@ -71,6 +71,7 @@ public sealed class SmsWalletReconciliationService(
                       AND TenantId = @TenantId
                       AND WalletReservationId = @ReservationId
                       AND SubmissionState = @SubmissionState
+                      AND DeliveryState = @DeliveryState
                       AND WalletState IN (1,4);
                     """, connection);
                 update.Parameters.Add("@WalletState", SqlDbType.TinyInt).Value = capture ? (byte)2 : (byte)3;
@@ -79,6 +80,7 @@ public sealed class SmsWalletReconciliationService(
                 update.Parameters.Add("@TenantId", SqlDbType.BigInt).Value = item.TenantId;
                 update.Parameters.Add("@ReservationId", SqlDbType.UniqueIdentifier).Value = item.ReservationId;
                 update.Parameters.Add("@SubmissionState", SqlDbType.TinyInt).Value = item.SubmissionState;
+                update.Parameters.Add("@DeliveryState", SqlDbType.TinyInt).Value = item.DeliveryState;
                 var changed = await update.ExecuteNonQueryAsync(ct);
                 if (changed > 0)
                     logger.LogInformation(
@@ -108,6 +110,7 @@ public sealed class SmsWalletReconciliationService(
               AND TenantId = @TenantId
               AND WalletReservationId = @ReservationId
               AND SubmissionState = @SubmissionState
+              AND DeliveryState = @DeliveryState
               AND WalletState IN (1,4);
             """, connection);
         command.Parameters.Add("@Error", SqlDbType.NVarChar, 1000).Value =
@@ -116,6 +119,7 @@ public sealed class SmsWalletReconciliationService(
         command.Parameters.Add("@TenantId", SqlDbType.BigInt).Value = item.TenantId;
         command.Parameters.Add("@ReservationId", SqlDbType.UniqueIdentifier).Value = item.ReservationId;
         command.Parameters.Add("@SubmissionState", SqlDbType.TinyInt).Value = item.SubmissionState;
+        command.Parameters.Add("@DeliveryState", SqlDbType.TinyInt).Value = item.DeliveryState;
         await command.ExecuteNonQueryAsync(ct);
     }
 }
