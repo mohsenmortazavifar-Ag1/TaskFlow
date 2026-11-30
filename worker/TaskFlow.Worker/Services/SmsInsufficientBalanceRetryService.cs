@@ -141,6 +141,21 @@ public sealed class SmsInsufficientBalanceRetryService(
             update.Parameters.Add("@TenantId", SqlDbType.BigInt).Value = tenantId;
             await update.ExecuteNonQueryAsync(ct);
 
+            await using var audit = new SqlCommand("""
+                INSERT dbo.SmsLogs(SmsMessageId, ProviderCode, EventType, Description)
+                SELECT SmsMessageId, ProviderCode, N'BillingRetryQueued',
+                       CONCAT(N'Requeued after available SMS wallet credit was detected. Retry ',
+                              @RetryCount, N'/', @MaxRetries, N'; JobId=', @JobId, N'.')
+                FROM dbo.SmsMessages
+                WHERE SmsMessageId=@SmsMessageId AND TenantId=@TenantId;
+                """, connection, transaction);
+            audit.Parameters.Add("@RetryCount", SqlDbType.SmallInt).Value = nextRetry;
+            audit.Parameters.Add("@MaxRetries", SqlDbType.SmallInt).Value = MaxRetries;
+            audit.Parameters.Add("@JobId", SqlDbType.BigInt).Value = newJobId;
+            audit.Parameters.Add("@SmsMessageId", SqlDbType.BigInt).Value = smsMessageId;
+            audit.Parameters.Add("@TenantId", SqlDbType.BigInt).Value = tenantId;
+            await audit.ExecuteNonQueryAsync(ct);
+
             await transaction.CommitAsync(ct);
             logger.LogInformation(
                 "Requeued SMS {SmsMessageId} as Job {JobId} after wallet credit became available (retry {RetryCount}/{MaxRetries}).",
