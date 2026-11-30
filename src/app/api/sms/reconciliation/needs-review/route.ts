@@ -20,8 +20,8 @@ export async function GET(request: Request) {
                SubmissionState, DeliveryState, WalletState, TenantChargeToman, WalletLastError,
                SubmissionStartedAt, CreatedAt
         FROM dbo.SmsMessages
-        WHERE (SubmissionState = 4 OR (SubmissionState = 2 AND DeliveryState IN (4,5)))
-          AND WalletState IN (1,4)
+        WHERE WalletState = 4
+           OR (WalletState = 1 AND (SubmissionState = 4 OR (SubmissionState = 2 AND DeliveryState IN (4,5))))
         ORDER BY SubmissionStartedAt, SmsMessageId
         OFFSET @offset ROWS FETCH NEXT @size ROWS ONLY;
       `);
