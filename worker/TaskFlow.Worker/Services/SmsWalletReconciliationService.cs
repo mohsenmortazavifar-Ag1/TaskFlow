@@ -41,6 +41,7 @@ public sealed class SmsWalletReconciliationService(
             WHERE WalletState IN (1,4)
               AND SubmissionState IN (2,3)
               AND WalletReservationId IS NOT NULL
+              AND (WalletNextRetryAt IS NULL OR WalletNextRetryAt <= SYSUTCDATETIME())
             ORDER BY COALESCE(WalletReservedAt, CreatedAt), SmsMessageId;
             """, connection))
         {
@@ -64,6 +65,7 @@ public sealed class SmsWalletReconciliationService(
                         WalletTransactionId = @WalletTransactionId,
                         WalletFinalizedAt = COALESCE(WalletFinalizedAt, SYSUTCDATETIME()),
                         WalletLastError = NULL,
+                        WalletNextRetryAt = NULL,
                         BillingStatus = CASE WHEN @WalletState = 2 THEN 2 ELSE BillingStatus END
                     WHERE SmsMessageId = @SmsMessageId
                       AND TenantId = @TenantId
@@ -100,7 +102,8 @@ public sealed class SmsWalletReconciliationService(
         await using var command = new SqlCommand("""
             UPDATE dbo.SmsMessages
             SET WalletState = 4,
-                WalletLastError = @Error
+                WalletLastError = @Error,
+                WalletNextRetryAt = DATEADD(MINUTE, 5, SYSUTCDATETIME())
             WHERE SmsMessageId = @SmsMessageId
               AND TenantId = @TenantId
               AND WalletReservationId = @ReservationId
