@@ -57,11 +57,9 @@ export async function POST(request: Request) {
             ActualProviderCostRecordedAt=SYSUTCDATETIME()
         WHERE SmsMessageId=@smsMessageId AND ActualProviderCostToman IS NULL;
 
-        INSERT dbo.SmsLogs(SmsMessageId, ProviderCode, EventType, Description)
-        SELECT SmsMessageId, ProviderCode, N'ActualProviderCostImported',
-               CONCAT(N'Actual provider cost imported from ', @source, N'; reference: ', @reference,
-                      N'; amount (Toman): ', CONVERT(NVARCHAR(30), @amount))
-        FROM dbo.SmsMessages WHERE SmsMessageId=@smsMessageId;
+        INSERT dbo.SmsProviderCostImports
+            (SmsMessageId, ActualProviderCostToman, Source, Reference)
+        VALUES (@smsMessageId, @amount, @source, @reference);
       `);
     await transaction.commit();
     return NextResponse.json({ smsMessageId: id, actualProviderCostToman: amount, source, reference });
