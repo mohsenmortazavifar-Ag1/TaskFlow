@@ -152,10 +152,12 @@ public sealed class TenantSmsLogSyncService(
     {
         // Provider acceptance means the message has been submitted, not delivered.
         "Accepted" or "DeliveryPending" or "DeliveryUnknown" or
-        "DeliveryUnconfirmed" or "DeliveryCheckUnconfirmed" => "Sent",
+        "DeliveryUnconfirmed" or "DeliveryCheckUnconfirmed" or
+        "ManualSubmissionConfirmedAccepted" => "Sent",
         "Delivered" => "Delivered",
         "ProviderRejected" or "Undelivered" or "ReminderCancelled" or
-        "InsufficientBalance" or "WalletReleased" => "Failed",
+        "InsufficientBalance" or "WalletReleased" or
+        "ManualSubmissionConfirmedRejected" => "Failed",
         "WalletCaptured" => "Sent",
         "WalletExempt" or "WalletNeedsReview" or "WalletStateChanged" => "Pending",
 
@@ -171,7 +173,8 @@ public sealed class TenantSmsLogSyncService(
     private static bool IsErrorEvent(string eventType) => eventType is
         "ProviderRejected" or "SubmissionUnknown" or "Undelivered" or
         "DeliveryUnknown" or "DeliveryUnconfirmed" or "DeliveryCheckUnconfirmed" or
-        "ReminderCancelled" or "InsufficientBalance" or "WalletReleased" or "WalletNeedsReview";
+        "ReminderCancelled" or "InsufficientBalance" or "WalletReleased" or "WalletNeedsReview" or
+        "ManualSubmissionConfirmedRejected";
 
     private async Task DeferTenantLogsAsync(long tenantDatabaseId, int delayMinutes, string error, CancellationToken ct)
     {
