@@ -26,10 +26,9 @@ public static class SmsPricingCalculator
     private const string Gsm7Basic =
         "@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà";
 
-    public static string DetectEncoding(string message)
+    public static string DetectEncoding(string message, string extensionCharacters = "^{}\\[~]|€")
     {
         var basic = new HashSet<int>(Gsm7Basic.EnumerateRunes().Select(r => r.Value));
-        const string extensionCharacters = "^{}\\[~]|€";
         var extension = new HashSet<int>(extensionCharacters.EnumerateRunes().Select(r => r.Value)) { '\f' };
         foreach (var rune in message.EnumerateRunes())
             if (!basic.Contains(rune.Value) && !extension.Contains(rune.Value))
