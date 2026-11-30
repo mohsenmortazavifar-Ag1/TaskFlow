@@ -28,6 +28,7 @@ Files 005 and 007 are historical central Reminder migrations. They are not part 
 - Apply only central migrations missing from that database, after reviewing the existing schema and release notes.
 - `011_archive_legacy_central_reminders.sql` is only for databases where the old central Reminder projection/sync migrations (005 and/or 007) were previously applied. First verify that required Reminder data has been moved to the owning tenant database. The archive migration preserves the old tables under archive names; it is not part of fresh setup.
 - `012_sms_wallet_billing_execution.sql` adds operational billing snapshot and reconciliation fields to the existing `dbo.SmsMessages` table. It does not create a parallel SMS usage table.
+- The legacy decimal columns `UnitPrice` and `TotalCost` from migration 008 remain unused; `TenantChargeToman` (BIGINT) is the message-level tenant charge snapshot.
 - The authoritative wallet balances and immutable financial ledger live in `Repair_Master`, not in TaskFlow. Apply the managerProject master migration before enabling billing.
 - TaskFlow Worker setting `SmsBilling:Enabled` must remain `false` until the Repair_Master migration, base tariffs, tenant wallets and a test top-up are ready. Enable it only after end-to-end verification.
 - Keep the historical files 005 and 007 unchanged. Their presence in Git does not mean they should be executed in the current architecture.
