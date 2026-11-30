@@ -76,9 +76,8 @@ public sealed class SmsInsufficientBalanceRetryService(
         try
         {
             await using var read = new SqlCommand("""
-                SELECT BillingRetryCount, TenantChargeToman, Payload = (
-                    SELECT smsMessageId = SmsMessageId FOR JSON PATH, WITHOUT_ARRAY_WRAPPER
-                )
+                SELECT BillingRetryCount, TenantChargeToman,
+                       CONCAT(N'{"smsMessageId":', CONVERT(NVARCHAR(20), SmsMessageId), N'}') AS Payload
                 FROM dbo.SmsMessages WITH (UPDLOCK, HOLDLOCK)
                 WHERE SmsMessageId = @SmsMessageId
                   AND TenantId = @TenantId
