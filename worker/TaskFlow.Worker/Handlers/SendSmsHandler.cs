@@ -182,7 +182,7 @@ public sealed class SendSmsHandler(
             {
                 var activeProfile = await wallet.GetActivePricingProfileAsync(cancellationToken);
                 var encoding = SmsPricingCalculator.DetectEncoding(sms.Message, activeProfile.Gsm7ExtensionCharacters);
-                var tariff = await wallet.GetPricingAsync(sms.TenantId, encoding, cancellationToken);
+                var tariff = await wallet.GetPricingAsync(sms.TenantId, encoding, activeProfile.ProfileVersion, cancellationToken);
                 var snapshot = SmsPricingCalculator.Calculate(
                     sms.Message, tariff.Profile, tariff.PricingVersion, tariff.PricePerSegmentToman);
                 var reservationId = SmsWalletRepository.CreateReservationId(sms.TenantId, sms.SmsMessageId);
