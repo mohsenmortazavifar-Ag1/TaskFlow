@@ -42,7 +42,7 @@ public sealed class SmsWalletRepository(IOptions<TenantRegistryOptions> options)
     }
 
     public async Task<(SmsPricingProfile Profile, string PricingVersion, long PricePerSegmentToman)>
-        GetPricingAsync(long tenantId, string encoding, CancellationToken ct)
+        GetPricingAsync(long tenantId, string encoding, string profileVersion, CancellationToken ct)
     {
         await using var connection = new SqlConnection(ConnectionString);
         await connection.OpenAsync(ct);
@@ -73,10 +73,11 @@ public sealed class SmsWalletRepository(IOptions<TenantRegistryOptions> options)
                   AND (b.ValidTo IS NULL OR b.ValidTo > SYSUTCDATETIME())
                 ORDER BY b.ValidFrom DESC, b.SmsBaseTariffId DESC
             ) bp
-            WHERE p.IsActive = 1;
+            WHERE p.Version = @ProfileVersion;
             """, connection);
         command.Parameters.Add("@TenantId", SqlDbType.BigInt).Value = tenantId;
         command.Parameters.Add("@Encoding", SqlDbType.NVarChar, 10).Value = encoding;
+        command.Parameters.Add("@ProfileVersion", SqlDbType.NVarChar, 50).Value = profileVersion;
 
         await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SingleRow, ct);
         if (!await reader.ReadAsync(ct))
