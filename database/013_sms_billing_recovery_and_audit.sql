@@ -66,3 +66,16 @@ BEGIN
     );
 END;
 GO
+
+IF OBJECT_ID(N'dbo.trg_SmsProviderCostImports_Immutable', N'TR') IS NULL
+    EXEC(N'
+        CREATE TRIGGER dbo.trg_SmsProviderCostImports_Immutable
+        ON dbo.SmsProviderCostImports
+        INSTEAD OF UPDATE, DELETE
+        AS
+        BEGIN
+            SET NOCOUNT ON;
+            THROW 51073, ''SmsProviderCostImports is append-only.'', 1;
+        END;
+    ');
+GO
