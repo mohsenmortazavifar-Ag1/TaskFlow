@@ -28,12 +28,20 @@ public static class SmsPricingCalculator
 
     public static string DetectEncoding(string message, string extensionCharacters = "^{}\\[~]|€")
     {
-        var basic = new HashSet<int>(Gsm7Basic.EnumerateRunes().Select(r => r.Value));
-        var extension = new HashSet<int>(extensionCharacters.EnumerateRunes().Select(r => r.Value)) { '\f' };
+        var basic = ToRuneSet(Gsm7Basic);
+        var extension = ToRuneSet(extensionCharacters);
+        extension.Add('\f');
         foreach (var rune in message.EnumerateRunes())
             if (!basic.Contains(rune.Value) && !extension.Contains(rune.Value))
                 return "UCS2";
         return "GSM7";
+    }
+
+    private static HashSet<int> ToRuneSet(string value)
+    {
+        var result = new HashSet<int>();
+        foreach (var rune in value.EnumerateRunes()) result.Add(rune.Value);
+        return result;
     }
 
     public static SmsPriceSnapshot Calculate(
@@ -50,8 +58,8 @@ public static class SmsPricingCalculator
         var runeCount = 0;
         var gsmUnits = 0;
         var isGsm7 = true;
-        var basic = new HashSet<int>(Gsm7Basic.EnumerateRunes().Select(r => r.Value));
-        var extension = new HashSet<int>(profile.Gsm7ExtensionCharacters.EnumerateRunes().Select(r => r.Value));
+        var basic = ToRuneSet(Gsm7Basic);
+        var extension = ToRuneSet(profile.Gsm7ExtensionCharacters);
         extension.Add('\f');
 
         foreach (var rune in message.EnumerateRunes())
