@@ -21,6 +21,26 @@ public sealed class SmsWalletRepository(IOptions<TenantRegistryOptions> options)
             ? options.Value.ConnectionString
             : throw new InvalidOperationException("TenantRegistry:ConnectionString is required for SMS wallet access.");
 
+    public async Task<SmsPricingProfile> GetActivePricingProfileAsync(CancellationToken ct)
+    {
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var command = new SqlCommand("""
+            SELECT TOP (1) Version,
+                   Gsm7SingleSegmentLimit, Gsm7MultiSegmentLimit,
+                   Ucs2SingleSegmentLimit, Ucs2MultiSegmentLimit,
+                   Gsm7ExtensionCharacters
+            FROM dbo.SmsPricingProfiles
+            WHERE IsActive = 1;
+            """, connection);
+        await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SingleRow, ct);
+        if (!await reader.ReadAsync(ct))
+            throw new InvalidOperationException("No active SMS pricing profile is configured in Repair_Master.");
+        return new SmsPricingProfile(
+            reader.GetString(0), reader.GetInt16(1), reader.GetInt16(2),
+            reader.GetInt16(3), reader.GetInt16(4), reader.GetString(5));
+    }
+
     public async Task<(SmsPricingProfile Profile, string PricingVersion, long PricePerSegmentToman)>
         GetPricingAsync(long tenantId, string encoding, CancellationToken ct)
     {
