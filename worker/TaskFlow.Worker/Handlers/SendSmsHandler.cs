@@ -15,6 +15,7 @@ namespace TaskFlow.Worker.Handlers;
 /// </summary>
 public sealed class SendSmsHandler(
     JobRepository jobs,
+    SmsWalletRepository wallet,
     TenantRegistryRepository tenantRegistry,
     TenantSqlConnectionFactory tenantConnections,
     TenantDatabaseLock tenantLock,
@@ -95,7 +96,10 @@ public sealed class SendSmsHandler(
 
         await using var read = new SqlCommand("""
             SELECT m.SmsMessageId, m.TenantId, m.Mobile, m.Message,
-                   s.ProviderCode, s.SenderNumber, s.IsEnabled, m.SubmissionState
+                   s.ProviderCode, s.SenderNumber, s.IsEnabled, m.SubmissionState,
+                   m.WalletState, m.WalletReservationId, m.TenantChargeToman, m.Encoding,
+                   m.CharacterCount, m.EncodedUnitCount, m.SegmentCount,
+                   m.PricingVersion, m.PricingProfileVersion
             FROM dbo.SmsMessages AS m
             LEFT JOIN dbo.TenantSmsSettings AS s ON s.TenantId = m.TenantId
             WHERE m.SmsMessageId = @SmsMessageId AND m.TenantId = @TenantId;
@@ -106,6 +110,15 @@ public sealed class SendSmsHandler(
         SmsMessage sms;
         bool enabled;
         byte submissionState;
+        byte walletState;
+        Guid? walletReservationId;
+        long? tenantChargeToman;
+        string? storedEncoding;
+        int? storedCharacterCount;
+        int? storedEncodedUnitCount;
+        int? storedSegmentCount;
+        string? storedPricingVersion;
+        string? storedPricingProfileVersion;
         await using (var reader = await read.ExecuteReaderAsync(cancellationToken))
         {
             if (!await reader.ReadAsync(cancellationToken))
@@ -121,6 +134,15 @@ public sealed class SendSmsHandler(
                 reader.IsDBNull(5) ? null : reader.GetString(5));
             enabled = !reader.IsDBNull(6) && reader.GetBoolean(6);
             submissionState = reader.GetByte(7);
+            walletState = reader.GetByte(8);
+            walletReservationId = reader.IsDBNull(9) ? null : reader.GetGuid(9);
+            tenantChargeToman = reader.IsDBNull(10) ? null : reader.GetInt64(10);
+            storedEncoding = reader.IsDBNull(11) ? null : reader.GetString(11);
+            storedCharacterCount = reader.IsDBNull(12) ? null : reader.GetInt32(12);
+            storedEncodedUnitCount = reader.IsDBNull(13) ? null : reader.GetInt32(13);
+            storedSegmentCount = reader.IsDBNull(14) ? null : reader.GetInt32(14);
+            storedPricingVersion = reader.IsDBNull(15) ? null : reader.GetString(15);
+            storedPricingProfileVersion = reader.IsDBNull(16) ? null : reader.GetString(16);
         }
 
         // Any non-pending state is a hard no-resend guard. Sending/Unknown requires
@@ -137,8 +159,144 @@ public sealed class SendSmsHandler(
             throw new InvalidOperationException(
                 $"SMS is disabled or not configured for tenant {sms.TenantId}.");
 
-        // Local validation is performed before changing Pending -> Sending.
+        // Validate local configuration before reserving tenant credit.
         gateway.Validate(sms);
+
+        Guid? activeReservationId = walletReservationId;
+        if (walletState is 2 or 3 or 4)
+        {
+            logger.LogWarning(
+                "Skipping SMS message {SmsMessageId}: wallet state {WalletState} is terminal or requires reconciliation.",
+                sms.SmsMessageId, walletState);
+            return;
+        }
+
+        if (walletState != 5) // 5 = explicitly exempt/free message.
+        {
+            if (walletState == 1 &&
+                (!walletReservationId.HasValue || !tenantChargeToman.HasValue))
+                throw new InvalidOperationException(
+                    $"SMS {sms.SmsMessageId} has a reserved wallet state without its billing snapshot.");
+
+            if (!tenantChargeToman.HasValue || !walletReservationId.HasValue)
+            {
+                var encoding = SmsPricingCalculator.DetectEncoding(sms.Message);
+                var tariff = await wallet.GetPricingAsync(sms.TenantId, encoding, cancellationToken);
+                var snapshot = SmsPricingCalculator.Calculate(
+                    sms.Message, tariff.Profile, tariff.PricingVersion, tariff.PricePerSegmentToman);
+                var reservationId = SmsWalletRepository.CreateReservationId(sms.TenantId, sms.SmsMessageId);
+
+                await using var savePricing = new SqlCommand("""
+                    UPDATE dbo.SmsMessages
+                    SET Encoding = @Encoding,
+                        CharacterCount = @CharacterCount,
+                        EncodedUnitCount = @EncodedUnitCount,
+                        SegmentCount = @SegmentCount,
+                        TenantChargeToman = @TenantChargeToman,
+                        PricingVersion = @PricingVersion,
+                        PricingProfileVersion = @PricingProfileVersion,
+                        WalletReservationId = @WalletReservationId,
+                        BillingStatus = 1,
+                        WalletState = 0,
+                        WalletLastError = NULL
+                    WHERE SmsMessageId = @SmsMessageId
+                      AND TenantId = @TenantId
+                      AND WalletState = 0
+                      AND TenantChargeToman IS NULL;
+                    """, connection);
+                savePricing.Parameters.Add("@Encoding", SqlDbType.NVarChar, 10).Value = snapshot.Encoding;
+                savePricing.Parameters.Add("@CharacterCount", SqlDbType.Int).Value = snapshot.CharacterCount;
+                savePricing.Parameters.Add("@EncodedUnitCount", SqlDbType.Int).Value = snapshot.EncodedUnitCount;
+                savePricing.Parameters.Add("@SegmentCount", SqlDbType.Int).Value = snapshot.SegmentCount;
+                savePricing.Parameters.Add("@TenantChargeToman", SqlDbType.BigInt).Value = snapshot.TenantChargeToman;
+                savePricing.Parameters.Add("@PricingVersion", SqlDbType.NVarChar, 50).Value = snapshot.PricingVersion;
+                savePricing.Parameters.Add("@PricingProfileVersion", SqlDbType.NVarChar, 50).Value = snapshot.PricingProfileVersion;
+                savePricing.Parameters.Add("@WalletReservationId", SqlDbType.UniqueIdentifier).Value = reservationId;
+                savePricing.Parameters.Add("@SmsMessageId", SqlDbType.BigInt).Value = sms.SmsMessageId;
+                savePricing.Parameters.Add("@TenantId", SqlDbType.BigInt).Value = sms.TenantId;
+                var saved = await savePricing.ExecuteNonQueryAsync(cancellationToken);
+
+                if (saved == 1)
+                {
+                    tenantChargeToman = snapshot.TenantChargeToman;
+                    walletReservationId = reservationId;
+                    activeReservationId = reservationId;
+                    walletState = 0;
+                }
+                else
+                {
+                    // A parallel worker may have persisted the immutable snapshot first.
+                    await using var reload = new SqlCommand("""
+                        SELECT WalletReservationId, TenantChargeToman, WalletState
+                        FROM dbo.SmsMessages
+                        WHERE SmsMessageId = @SmsMessageId AND TenantId = @TenantId;
+                        """, connection);
+                    reload.Parameters.Add("@SmsMessageId", SqlDbType.BigInt).Value = sms.SmsMessageId;
+                    reload.Parameters.Add("@TenantId", SqlDbType.BigInt).Value = sms.TenantId;
+                    await using var reader = await reload.ExecuteReaderAsync(cancellationToken);
+                    if (!await reader.ReadAsync(cancellationToken) || reader.IsDBNull(0) || reader.IsDBNull(1))
+                        throw new InvalidOperationException("The SMS pricing snapshot could not be persisted or recovered.");
+                    walletReservationId = reader.GetGuid(0);
+                    tenantChargeToman = reader.GetInt64(1);
+                    walletState = reader.GetByte(2);
+                    activeReservationId = walletReservationId;
+                }
+            }
+
+            if (tenantChargeToman.Value == 0)
+            {
+                await MarkWalletStateAsync(connection, sms, 5, null, null,
+                    "Message is exempt because its configured tariff is zero.", cancellationToken);
+                walletState = 5;
+            }
+            else
+            {
+                var reservation = await wallet.ReserveAsync(
+                    sms.TenantId, sms.SmsMessageId, tenantChargeToman.Value, cancellationToken);
+                if (!reservation.Success)
+                {
+                    var error = reservation.ErrorCode ?? "WalletReservationFailed";
+                    await using var failBilling = new SqlCommand("""
+                        UPDATE dbo.SmsMessages
+                        SET BillingStatus = 3, WalletLastError = @Error
+                        WHERE SmsMessageId = @SmsMessageId AND TenantId = @TenantId;
+                        INSERT dbo.SmsLogs(SmsMessageId, ProviderCode, EventType, Description)
+                        VALUES(@SmsMessageId, @ProviderCode, N'InsufficientBalance', @Error);
+                        """, connection);
+                    failBilling.Parameters.Add("@Error", SqlDbType.NVarChar, 1000).Value = error;
+                    failBilling.Parameters.Add("@SmsMessageId", SqlDbType.BigInt).Value = sms.SmsMessageId;
+                    failBilling.Parameters.Add("@TenantId", SqlDbType.BigInt).Value = sms.TenantId;
+                    failBilling.Parameters.Add("@ProviderCode", SqlDbType.NVarChar, 100).Value =
+                        (object?)sms.ProviderCode ?? DBNull.Value;
+                    await failBilling.ExecuteNonQueryAsync(cancellationToken);
+                    logger.LogWarning(
+                        "SMS message {SmsMessageId} was not sent because wallet reservation failed: {ErrorCode}.",
+                        sms.SmsMessageId, error);
+                    return;
+                }
+
+                activeReservationId = reservation.ReservationId;
+                await using var markReserved = new SqlCommand("""
+                    UPDATE dbo.SmsMessages
+                    SET WalletState = 1,
+                        WalletTransactionId = @WalletTransactionId,
+                        WalletReservedAt = COALESCE(WalletReservedAt, SYSUTCDATETIME()),
+                        WalletLastError = NULL
+                    WHERE SmsMessageId = @SmsMessageId
+                      AND TenantId = @TenantId
+                      AND WalletReservationId = @WalletReservationId
+                      AND WalletState IN (0,1);
+                    """, connection);
+                markReserved.Parameters.Add("@WalletTransactionId", SqlDbType.BigInt).Value =
+                    (object?)reservation.WalletTransactionId ?? DBNull.Value;
+                markReserved.Parameters.Add("@SmsMessageId", SqlDbType.BigInt).Value = sms.SmsMessageId;
+                markReserved.Parameters.Add("@TenantId", SqlDbType.BigInt).Value = sms.TenantId;
+                markReserved.Parameters.Add("@WalletReservationId", SqlDbType.UniqueIdentifier).Value = reservation.ReservationId;
+                if (await markReserved.ExecuteNonQueryAsync(cancellationToken) != 1)
+                    throw new InvalidOperationException("SMS wallet reservation could not be linked to the TaskFlow message.");
+                walletState = 1;
+            }
+        }
 
         await using (var claim = new SqlCommand("""
             UPDATE dbo.SmsMessages
@@ -182,12 +340,26 @@ public sealed class SendSmsHandler(
         catch (SmsProviderRejectedException ex)
         {
             await PersistSubmissionFailureAsync(connection, sms, 3, "ProviderRejected", ex.Message);
+            if (activeReservationId.HasValue)
+            {
+                try
+                {
+                    var transactionId = await wallet.FinalizeAsync(activeReservationId.Value, false, CancellationToken.None);
+                    await MarkWalletStateAsync(connection, sms, 3, transactionId, ex.Message, ex.Message, CancellationToken.None);
+                }
+                catch (Exception walletError)
+                {
+                    logger.LogError(walletError, "Could not release SMS wallet reservation {ReservationId}; reconciliation is required.", activeReservationId);
+                }
+            }
             logger.LogWarning(ex, "ParsGreen rejected SMS message {SmsMessageId}.", sms.SmsMessageId);
             return;
         }
         catch (SmsSubmissionOutcomeUnknownException ex)
         {
             await PersistSubmissionFailureAsync(connection, sms, 4, "SubmissionUnknown", ex.Message);
+            if (activeReservationId.HasValue)
+                await MarkWalletStateAsync(connection, sms, 4, null, ex.Message, ex.Message, CancellationToken.None);
             logger.LogError(ex,
                 "SMS message {SmsMessageId} has an ambiguous provider outcome. Automatic resend is blocked.",
                 sms.SmsMessageId);
@@ -246,6 +418,68 @@ public sealed class SendSmsHandler(
             await transaction.RollbackAsync(CancellationToken.None);
             throw;
         }
+
+        if (activeReservationId.HasValue && walletState == 1)
+        {
+            try
+            {
+                var walletTransactionId = await wallet.FinalizeAsync(
+                    activeReservationId.Value, true, CancellationToken.None);
+                await MarkWalletStateAsync(connection, sms, 2, walletTransactionId, null,
+                    "SMS wallet reservation captured after provider acceptance.", CancellationToken.None);
+            }
+            catch (Exception walletError)
+            {
+                await MarkWalletStateAsync(connection, sms, 4, null, walletError.Message,
+                    "Provider accepted SMS, but wallet capture needs reconciliation.", CancellationToken.None);
+                logger.LogError(walletError,
+                    "Provider accepted SMS {SmsMessageId}, but wallet capture failed. Reservation {ReservationId} requires reconciliation.",
+                    sms.SmsMessageId, activeReservationId);
+            }
+        }
+    }
+
+    private static async Task MarkWalletStateAsync(
+        SqlConnection connection,
+        SmsMessage sms,
+        byte state,
+        long? walletTransactionId,
+        string? error,
+        string description,
+        CancellationToken ct)
+    {
+        await using var command = new SqlCommand("""
+            UPDATE dbo.SmsMessages
+            SET WalletState = @WalletState,
+                WalletTransactionId = COALESCE(@WalletTransactionId, WalletTransactionId),
+                WalletFinalizedAt = CASE WHEN @WalletState IN (2,3) THEN SYSUTCDATETIME() ELSE WalletFinalizedAt END,
+                WalletLastError = @Error,
+                BillingStatus = CASE WHEN @WalletState = 2 THEN 2 ELSE BillingStatus END
+            WHERE SmsMessageId = @SmsMessageId AND TenantId = @TenantId;
+
+            INSERT dbo.SmsLogs(SmsMessageId, ProviderCode, EventType, Description)
+            VALUES(@SmsMessageId, @ProviderCode, @EventType, @Description);
+            """, connection);
+        command.Parameters.Add("@WalletState", SqlDbType.TinyInt).Value = state;
+        command.Parameters.Add("@WalletTransactionId", SqlDbType.BigInt).Value =
+            (object?)walletTransactionId ?? DBNull.Value;
+        command.Parameters.Add("@Error", SqlDbType.NVarChar, 1000).Value =
+            (object?)(error is null ? null : error.Length > 1000 ? error[..1000] : error) ?? DBNull.Value;
+        command.Parameters.Add("@SmsMessageId", SqlDbType.BigInt).Value = sms.SmsMessageId;
+        command.Parameters.Add("@TenantId", SqlDbType.BigInt).Value = sms.TenantId;
+        command.Parameters.Add("@ProviderCode", SqlDbType.NVarChar, 100).Value =
+            (object?)sms.ProviderCode ?? DBNull.Value;
+        command.Parameters.Add("@EventType", SqlDbType.NVarChar, 50).Value = state switch
+        {
+            2 => "WalletCaptured",
+            3 => "WalletReleased",
+            4 => "WalletNeedsReview",
+            5 => "WalletExempt",
+            _ => "WalletStateChanged"
+        };
+        command.Parameters.Add("@Description", SqlDbType.NVarChar, 1000).Value =
+            description.Length > 1000 ? description[..1000] : description;
+        await command.ExecuteNonQueryAsync(ct);
     }
 
     private static async Task MarkReminderSmsCancelledAsync(
