@@ -57,15 +57,15 @@ public static class SmsPricingCalculator
         foreach (var rune in message.EnumerateRunes())
         {
             runeCount++;
+            if (!isGsm7)
+                continue;
+
             if (basic.Contains(rune.Value))
                 gsmUnits++;
             else if (extension.Contains(rune.Value))
                 gsmUnits += 2;
             else
-            {
                 isGsm7 = false;
-                break;
-            }
         }
 
         var encoding = isGsm7 ? "GSM7" : "UCS2";
