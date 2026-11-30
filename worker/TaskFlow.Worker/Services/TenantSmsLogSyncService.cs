@@ -154,7 +154,9 @@ public sealed class TenantSmsLogSyncService(
         "Accepted" or "DeliveryPending" or "DeliveryUnknown" or
         "DeliveryUnconfirmed" or "DeliveryCheckUnconfirmed" => "Sent",
         "Delivered" => "Delivered",
-        "ProviderRejected" or "Undelivered" or "ReminderCancelled" => "Failed",
+        "ProviderRejected" or "Undelivered" or "ReminderCancelled" or
+        "InsufficientBalance" or "WalletReleased" => "Failed",
+        "WalletCaptured" or "WalletExempt" or "WalletNeedsReview" or "WalletStateChanged" => "Sent",
 
         // SubmissionUnknown is the only current event where provider acceptance itself
         // is ambiguous. Keep it Pending; delivery uncertainty after Accepted remains Sent. 
@@ -168,7 +170,7 @@ public sealed class TenantSmsLogSyncService(
     private static bool IsErrorEvent(string eventType) => eventType is
         "ProviderRejected" or "SubmissionUnknown" or "Undelivered" or
         "DeliveryUnknown" or "DeliveryUnconfirmed" or "DeliveryCheckUnconfirmed" or
-        "ReminderCancelled";
+        "ReminderCancelled" or "InsufficientBalance" or "WalletReleased" or "WalletNeedsReview";
 
     private async Task DeferTenantLogsAsync(long tenantDatabaseId, int delayMinutes, string error, CancellationToken ct)
     {
