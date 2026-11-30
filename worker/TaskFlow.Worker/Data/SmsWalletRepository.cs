@@ -1,6 +1,4 @@
 using System.Data;
-using System.Security.Cryptography;
-using System.Text;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Options;
 using TaskFlow.Worker.Configuration;
@@ -96,9 +94,8 @@ public sealed class SmsWalletRepository(IOptions<TenantRegistryOptions> options)
     }
 
     public async Task<SmsWalletReservationResult> ReserveAsync(
-        long tenantId, long smsMessageId, long amountToman, CancellationToken ct)
+        long tenantId, long smsMessageId, Guid reservationId, long amountToman, CancellationToken ct)
     {
-        var reservationId = CreateReservationId(tenantId, smsMessageId);
         await using var connection = new SqlConnection(ConnectionString);
         await connection.OpenAsync(ct);
         await using var command = new SqlCommand("dbo.usp_SmsWallet_Reserve", connection)
@@ -111,7 +108,7 @@ public sealed class SmsWalletRepository(IOptions<TenantRegistryOptions> options)
         command.Parameters.Add("@ReservationId", SqlDbType.UniqueIdentifier).Value = reservationId;
         command.Parameters.Add("@AmountToman", SqlDbType.BigInt).Value = amountToman;
         command.Parameters.Add("@IdempotencyKey", SqlDbType.NVarChar, 200).Value =
-            $"sms-reserve:{tenantId}:{smsMessageId}";
+            $"sms-reserve:{reservationId:N}";
         command.Parameters.Add("@CreatedByUserId", SqlDbType.BigInt).Value = DBNull.Value;
 
         await using var reader = await command.ExecuteReaderAsync(ct);
@@ -145,9 +142,4 @@ public sealed class SmsWalletRepository(IOptions<TenantRegistryOptions> options)
         return reader.GetInt64(1);
     }
 
-    public static Guid CreateReservationId(long tenantId, long smsMessageId)
-    {
-        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes($"sms-wallet:{tenantId}:{smsMessageId}"));
-        return new Guid(bytes.AsSpan(0, 16));
-    }
 }
