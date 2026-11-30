@@ -180,7 +180,8 @@ public sealed class SendSmsHandler(
 
             if (!tenantChargeToman.HasValue || !walletReservationId.HasValue)
             {
-                var encoding = SmsPricingCalculator.DetectEncoding(sms.Message);
+                var activeProfile = await wallet.GetActivePricingProfileAsync(cancellationToken);
+                var encoding = SmsPricingCalculator.DetectEncoding(sms.Message, activeProfile.Gsm7ExtensionCharacters);
                 var tariff = await wallet.GetPricingAsync(sms.TenantId, encoding, cancellationToken);
                 var snapshot = SmsPricingCalculator.Calculate(
                     sms.Message, tariff.Profile, tariff.PricingVersion, tariff.PricePerSegmentToman);
