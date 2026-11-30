@@ -1,14 +1,13 @@
 using System.Data;
 using Microsoft.Data.SqlClient;
-using Microsoft.Extensions.Options;
 using TaskFlow.Worker.Configuration;
 using TaskFlow.Worker.Data;
 
 namespace TaskFlow.Worker.Services;
 
 /// <summary>
-/// Retryable central-to-tenant SMS log replication. The central SmsLogs row is the
-/// durable delivery outbox; TenantSyncedAt is advanced only after the tenant insert succeeds.
+/// Mirrors each logical SMS as one row in the owning tenant database.
+/// Central event rows are consumed idempotently; later events update the same tenant row.
 /// </summary>
 public sealed class TenantSmsLogSyncService(
     JobRepository jobs,
@@ -20,7 +19,8 @@ public sealed class TenantSmsLogSyncService(
 {
     private sealed record PendingLog(long SmsLogId, long SmsMessageId, long TenantId, long TenantDatabaseId,
         string Mobile, string Message, string EventType, string? ProviderCode, string? ProviderMessageId,
-        string Description, int? ProviderStatus, DateTime? SentAt);
+        string Description, int? ProviderStatus, byte SubmissionState, byte DeliveryState,
+        DateTime? AcceptedAt, DateTime? DeliveredAt, string? LastError);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -43,8 +43,9 @@ public sealed class TenantSmsLogSyncService(
         await using (var command = new SqlCommand("""
             SELECT TOP (250)
                 l.SmsLogId, m.SmsMessageId, m.TenantId, m.TenantDatabaseId,
-                m.Mobile, m.Message, l.EventType, l.ProviderCode, l.ProviderMessageId,
-                l.Description, m.ProviderDeliveryStatus, m.AcceptedAt
+                m.Mobile, m.Message, l.EventType, l.ProviderCode, m.ProviderMessageId,
+                l.Description, m.ProviderDeliveryStatus, m.SubmissionState, m.DeliveryState,
+                m.AcceptedAt, m.DeliveredAt, m.LastError
             FROM dbo.SmsLogs l
             INNER JOIN dbo.SmsMessages m ON m.SmsMessageId = l.SmsMessageId
             WHERE l.TenantSyncedAt IS NULL
@@ -61,7 +62,10 @@ public sealed class TenantSmsLogSyncService(
                     reader.IsDBNull(8) ? null : reader.GetString(8),
                     reader.IsDBNull(9) ? "" : reader.GetString(9),
                     reader.IsDBNull(10) ? null : reader.GetInt32(10),
-                    reader.IsDBNull(11) ? null : reader.GetDateTime(11)));
+                    reader.GetByte(11), reader.GetByte(12),
+                    reader.IsDBNull(13) ? null : reader.GetDateTime(13),
+                    reader.IsDBNull(14) ? null : reader.GetDateTime(14),
+                    reader.IsDBNull(15) ? null : reader.GetString(15)));
         }
 
         foreach (var group in pending.GroupBy(x => (x.TenantId, x.TenantDatabaseId)))
@@ -84,35 +88,46 @@ public sealed class TenantSmsLogSyncService(
 
                 foreach (var log in group)
                 {
-                    var tenantStatus = MapTenantStatus(log.EventType);
-                    var errorMessage = IsErrorEvent(log.EventType) ? log.Description : null;
+                    var status = MapTenantStatus(log.SubmissionState, log.DeliveryState, log.EventType);
+                    var errorMessage = IsErrorEvent(log.EventType) ? log.Description :
+                        (log.SubmissionState == 4 || log.DeliveryState is 4 or 5 ? log.LastError : null);
+                    var sentAt = log.AcceptedAt ?? (status == "Pending" ? null : DateTime.UtcNow);
 
-                    await using (var insert = new SqlCommand("""
-                        IF NOT EXISTS
-                        (
-                            SELECT 1 FROM notification.SmsLogs
-                            WHERE TaskFlowSmsLogId = @SmsLogId
-                        )
-                        INSERT notification.SmsLogs
-                            (Mobile, Message, Status, ProviderMessageId, ErrorMessage, SentAt,
-                             TaskFlowSmsMessageId, TaskFlowSmsLogId, EventType, ProviderCode, ProviderStatus)
-                        VALUES
-                            (@Mobile, @Message, @Status, @ProviderMessageId, @ErrorMessage, @SentAt,
-                             @SmsMessageId, @SmsLogId, @EventType, @ProviderCode, @ProviderStatus);
+                    await using (var upsert = new SqlCommand("""
+                        UPDATE notification.SmsLogs WITH (UPDLOCK, SERIALIZABLE)
+                        SET Mobile = @Mobile,
+                            Message = @Message,
+                            Status = @Status,
+                            ProviderMessageId = @ProviderMessageId,
+                            ErrorMessage = @ErrorMessage,
+                            SentAt = @SentAt,
+                            TaskFlowSmsLogId = @SmsLogId,
+                            EventType = @EventType,
+                            ProviderCode = @ProviderCode,
+                            ProviderStatus = @ProviderStatus
+                        WHERE TaskFlowSmsMessageId = @SmsMessageId;
+
+                        IF @@ROWCOUNT = 0
+                            INSERT notification.SmsLogs
+                                (Mobile, Message, Status, ProviderMessageId, ErrorMessage, SentAt,
+                                 TaskFlowSmsMessageId, TaskFlowSmsLogId, EventType, ProviderCode, ProviderStatus)
+                            VALUES
+                                (@Mobile, @Message, @Status, @ProviderMessageId, @ErrorMessage, @SentAt,
+                                 @SmsMessageId, @SmsLogId, @EventType, @ProviderCode, @ProviderStatus);
                         """, tenantConnection))
                     {
-                        insert.Parameters.Add("@SmsMessageId", SqlDbType.BigInt).Value = log.SmsMessageId;
-                        insert.Parameters.Add("@SmsLogId", SqlDbType.BigInt).Value = log.SmsLogId;
-                        insert.Parameters.Add("@EventType", SqlDbType.NVarChar, 50).Value = log.EventType;
-                        insert.Parameters.Add("@Status", SqlDbType.NVarChar, 50).Value = tenantStatus;
-                        insert.Parameters.Add("@Mobile", SqlDbType.NVarChar, 20).Value = log.Mobile;
-                        insert.Parameters.Add("@Message", SqlDbType.NVarChar, 2000).Value = log.Message;
-                        insert.Parameters.Add("@ProviderMessageId", SqlDbType.NVarChar, 300).Value = (object?)log.ProviderMessageId ?? DBNull.Value;
-                        insert.Parameters.Add("@ErrorMessage", SqlDbType.NVarChar, 2000).Value = (object?)errorMessage ?? DBNull.Value;
-                        insert.Parameters.Add("@SentAt", SqlDbType.DateTime2).Value = (object?)log.SentAt ?? DBNull.Value;
-                        insert.Parameters.Add("@ProviderCode", SqlDbType.NVarChar, 100).Value = (object?)log.ProviderCode ?? DBNull.Value;
-                        insert.Parameters.Add("@ProviderStatus", SqlDbType.Int).Value = (object?)log.ProviderStatus ?? DBNull.Value;
-                        await insert.ExecuteNonQueryAsync(ct);
+                        upsert.Parameters.Add("@SmsMessageId", SqlDbType.BigInt).Value = log.SmsMessageId;
+                        upsert.Parameters.Add("@SmsLogId", SqlDbType.BigInt).Value = log.SmsLogId;
+                        upsert.Parameters.Add("@EventType", SqlDbType.NVarChar, 50).Value = log.EventType;
+                        upsert.Parameters.Add("@Status", SqlDbType.NVarChar, 50).Value = status;
+                        upsert.Parameters.Add("@Mobile", SqlDbType.NVarChar, 20).Value = log.Mobile;
+                        upsert.Parameters.Add("@Message", SqlDbType.NVarChar, 2000).Value = log.Message;
+                        upsert.Parameters.Add("@ProviderMessageId", SqlDbType.NVarChar, 300).Value = (object?)log.ProviderMessageId ?? DBNull.Value;
+                        upsert.Parameters.Add("@ErrorMessage", SqlDbType.NVarChar, 2000).Value = (object?)errorMessage ?? DBNull.Value;
+                        upsert.Parameters.Add("@SentAt", SqlDbType.DateTime2).Value = (object?)sentAt ?? DBNull.Value;
+                        upsert.Parameters.Add("@ProviderCode", SqlDbType.NVarChar, 100).Value = (object?)log.ProviderCode ?? DBNull.Value;
+                        upsert.Parameters.Add("@ProviderStatus", SqlDbType.Int).Value = (object?)log.ProviderStatus ?? DBNull.Value;
+                        await upsert.ExecuteNonQueryAsync(ct);
                     }
 
                     await using var centralMarkConnection = await jobs.OpenConnectionAsync(ct);
@@ -126,7 +141,7 @@ public sealed class TenantSmsLogSyncService(
                     mark.Parameters.Add("@SmsLogId", SqlDbType.BigInt).Value = log.SmsLogId;
                     await mark.ExecuteNonQueryAsync(ct);
                 }
-                logger.LogInformation("Synchronized {Count} SMS log event(s) to TenantDatabaseId {TenantDatabaseId}.",
+                logger.LogInformation("Synchronized {Count} central SMS event(s) into logical SMS rows in TenantDatabaseId {TenantDatabaseId}.",
                     group.Count(), group.Key.TenantDatabaseId);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -148,27 +163,20 @@ public sealed class TenantSmsLogSyncService(
         }
     }
 
-    private static string MapTenantStatus(string eventType) => eventType switch
+    private static string MapTenantStatus(byte submissionState, byte deliveryState, string eventType)
     {
-        // Provider acceptance means the message has been submitted, not delivered.
-        "Accepted" or "DeliveryPending" or "DeliveryUnknown" or
-        "DeliveryUnconfirmed" or "DeliveryCheckUnconfirmed" or
-        "ManualSubmissionConfirmedAccepted" => "Sent",
-        "Delivered" => "Delivered",
-        "ProviderRejected" or "Undelivered" or "ReminderCancelled" or
-        "InsufficientBalance" or "WalletReleased" or
-        "ManualSubmissionConfirmedRejected" => "Failed",
-        "WalletCaptured" => "Sent",
-        "WalletExempt" or "WalletNeedsReview" or "WalletStateChanged" => "Pending",
-
-        // SubmissionUnknown is the only current event where provider acceptance itself
-        // is ambiguous. Keep it Pending; delivery uncertainty after Accepted remains Sent. 
-        "SubmissionUnknown" or "BillingRetryQueued" => "Pending",
-
-        // Unknown events must not be silently assigned a misleading lifecycle status.
-        _ => throw new InvalidOperationException(
-            $"Unsupported SMS log event type '{eventType}'. Add an explicit tenant status mapping before synchronizing it.")
-    };
+        if (submissionState == 4) return "Pending";
+        if (submissionState == 3 || eventType is "ProviderRejected" or "InsufficientBalance" or "ReminderCancelled")
+            return "Failed";
+        if (submissionState != 2) return "Pending";
+        return deliveryState switch
+        {
+            2 => "Delivered",
+            3 => "Failed",
+            0 or 1 or 4 or 5 => "Sent",
+            _ => "Sent"
+        };
+    }
 
     private static bool IsErrorEvent(string eventType) => eventType is
         "ProviderRejected" or "SubmissionUnknown" or "Undelivered" or
