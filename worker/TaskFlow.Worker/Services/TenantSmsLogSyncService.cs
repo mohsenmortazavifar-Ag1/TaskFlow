@@ -156,7 +156,8 @@ public sealed class TenantSmsLogSyncService(
         "Delivered" => "Delivered",
         "ProviderRejected" or "Undelivered" or "ReminderCancelled" or
         "InsufficientBalance" or "WalletReleased" => "Failed",
-        "WalletCaptured" or "WalletExempt" or "WalletNeedsReview" or "WalletStateChanged" => "Sent",
+        "WalletCaptured" => "Sent",
+        "WalletExempt" or "WalletNeedsReview" or "WalletStateChanged" => "Pending",
 
         // SubmissionUnknown is the only current event where provider acceptance itself
         // is ambiguous. Keep it Pending; delivery uncertainty after Accepted remains Sent. 
