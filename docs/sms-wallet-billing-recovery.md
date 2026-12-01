@@ -38,6 +38,15 @@ Allowed decisions are `ConfirmAccepted` and `ConfirmRejected`. Evidence is manda
 
 The current API is an internal operational endpoint; it is not exposed as an unauthenticated web page. An operator console should call it from a system-admin authenticated managerProject backend, not directly from a browser with a TaskFlow API key.
 
+## Tenant-requested manual resend
+
+- After three additional ambiguous submission retries are exhausted, the tenant SMS history projection marks the logical SMS as failed and sets `TaskFlowRetryEligible=1` only while its original wallet reservation is still held.
+- Definitive provider rejection becomes manually retryable after the reservation has been released. Insufficient-credit messages become manually retryable only after the configured ten automatic balance retries are exhausted.
+- The authenticated `POST /api/sms/retry` endpoint validates the tenant/message pair, locks the message row, creates one new `SendSms` job, resets the automatic retry counters, and writes a `ManualRetryQueued` audit event in one SQL transaction.
+- For an ambiguous result, the existing reservation is reused. For a definitive rejection or insufficient balance, the Worker creates a fresh reservation when it handles the queued job; if funds are no longer available, the send is stopped by the normal wallet reservation check.
+- Manual retry eligibility and the estimated charge are synchronized to each tenant's `notification.SmsLogs` row. Apply tenant migration `011_sms_manual_retry_metadata.sql` (and managerProject provisioning migration V31) before deploying this Worker version.
+- Repair calls the TaskFlow API using `TASKFLOW_API_URL` and `TASKFLOW_API_KEY`; the TaskFlow API key must be shared only through server-side environment configuration. Repair rechecks the wallet balance before accepting a manual resend when no reservation is held.
+
 ## Successful SMS submission
 
 - A send is successful only when the ParsGreen SendSms response has both `R_Success=true` and `SuccessCount=1`.
