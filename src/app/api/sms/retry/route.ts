@@ -33,10 +33,10 @@ export async function POST(request: Request) {
       .input("TenantId", sql.BigInt, tenantId)
       .input("SmsMessageId", sql.BigInt, smsMessageId)
       .query(`
-        SELECT SmsMessageId, TenantId, TenantDatabaseId, SubmissionState,
-               SubmissionRetryCount, ProviderMessageId, AcceptedAt,
-               WalletState, WalletReservationId, BillingStatus, BillingRetryCount,
-               WalletLastError, TenantChargeToman, j.Status AS JobStatus
+        SELECT m.SmsMessageId, m.TenantId, m.TenantDatabaseId, m.SubmissionState,
+               m.SubmissionRetryCount, m.ProviderMessageId, m.AcceptedAt,
+               m.WalletState, m.WalletReservationId, m.BillingStatus, m.BillingRetryCount,
+               m.WalletLastError, m.TenantChargeToman, j.Status AS JobStatus
         FROM dbo.SmsMessages m WITH (UPDLOCK, HOLDLOCK)
         LEFT JOIN dbo.Jobs j ON j.JobId = m.JobId
         WHERE m.SmsMessageId = @SmsMessageId AND m.TenantId = @TenantId;
