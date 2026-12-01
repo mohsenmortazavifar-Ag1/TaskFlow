@@ -169,6 +169,20 @@ public sealed class CentralJobPublisher(SqlConnectionFactory centralConnections)
         if ((!ambiguous && !providerRejected && !confirmedUndelivered) || walletState is not (2 or 3 or 5))
             throw new InvalidOperationException("Source SMS is not eligible for manual retry or wallet finalization is incomplete.");
 
+        var sourceDescription = ambiguous
+            ? $"Operator confirmed manual retry for ambiguous source SMS {sourceSmsMessageId}; possible duplicate delivery was acknowledged."
+            : $"Manual retry requested for source SMS {sourceSmsMessageId}.";
+        await using (var sourceLog = new SqlCommand("""
+            INSERT dbo.SmsLogs(SmsMessageId, ProviderCode, EventType, Description)
+            VALUES(@SmsMessageId, @ProviderCode, N'ManualRetryQueued', @Description);
+            """, connection, transaction))
+        {
+            sourceLog.Parameters.Add("@SmsMessageId", SqlDbType.BigInt).Value = sourceSmsMessageId;
+            sourceLog.Parameters.Add("@ProviderCode", SqlDbType.NVarChar, 100).Value = (object?)providerCode ?? DBNull.Value;
+            sourceLog.Parameters.Add("@Description", SqlDbType.NVarChar, 1000).Value = sourceDescription;
+            await sourceLog.ExecuteNonQueryAsync(ct);
+        }
+
         var newSmsIdempotencyKey = $"manual-retry:{sourceSmsMessageId}:{eventId}";
         long newSmsMessageId;
         await using (var insertSms = new SqlCommand("""
