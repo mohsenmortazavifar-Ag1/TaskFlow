@@ -335,6 +335,12 @@ public sealed class SendSmsHandler(
             WHERE SmsMessageId = @SmsMessageId
               AND TenantId = @TenantId
               AND SubmissionState = 0;
+
+            IF @@ROWCOUNT = 1
+                INSERT dbo.SmsLogs(SmsMessageId, ProviderCode, EventType, Description)
+                SELECT SmsMessageId, ProviderCode, N'Submitting', N'SMS submission started by TaskFlow Worker.'
+                FROM dbo.SmsMessages
+                WHERE SmsMessageId = @SmsMessageId AND TenantId = @TenantId;
             """, connection))
         {
             claim.Parameters.Add("@SmsMessageId", SqlDbType.BigInt).Value = sms.SmsMessageId;
