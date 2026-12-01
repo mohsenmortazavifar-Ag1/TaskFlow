@@ -105,8 +105,7 @@ public sealed class TenantSmsLogSyncService(
                             EventType = @EventType,
                             ProviderCode = @ProviderCode,
                             ProviderStatus = @ProviderStatus
-                        WHERE TaskFlowSmsMessageId = @SmsMessageId
-                          AND ISNULL(EventType, N'') <> N'ManualRetryQueued';
+                        WHERE TaskFlowSmsMessageId = @SmsMessageId;
 
                         IF @@ROWCOUNT = 0
                            AND NOT EXISTS
