@@ -69,7 +69,7 @@ export async function POST(request: Request) {
     const genericJobExhausted =
       sms.SubmissionState === 0 &&
       sms.JobStatus === 4 &&
-      [0, 1, 3].includes(sms.WalletState) &&
+      [0, 1, 3, 5].includes(sms.WalletState) &&
       (sms.WalletState !== 1 || Boolean(sms.WalletReservationId)) &&
       noProviderAcceptance;
 
