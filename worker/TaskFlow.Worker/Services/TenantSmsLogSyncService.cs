@@ -94,6 +94,8 @@ public sealed class TenantSmsLogSyncService(
                     var sentAt = log.AcceptedAt;
 
                     await using (var upsert = new SqlCommand("""
+                        DECLARE @CanMarkSynced bit = 1;
+
                         UPDATE notification.SmsLogs WITH (UPDLOCK, SERIALIZABLE)
                         SET Mobile = @Mobile,
                             Message = @Message,
@@ -109,17 +111,28 @@ public sealed class TenantSmsLogSyncService(
                           AND Status NOT IN (N'RetryRequested', N'RetryProcessing');
 
                         IF @@ROWCOUNT = 0
-                           AND NOT EXISTS
-                           (
-                               SELECT 1 FROM notification.SmsLogs
-                               WHERE TaskFlowSmsMessageId = @SmsMessageId
-                           )
-                            INSERT notification.SmsLogs
-                                (Mobile, Message, Status, ProviderMessageId, ErrorMessage, SentAt,
-                                 TaskFlowSmsMessageId, TaskFlowSmsLogId, EventType, ProviderCode, ProviderStatus)
-                            VALUES
-                                (@Mobile, @Message, @Status, @ProviderMessageId, @ErrorMessage, @SentAt,
-                                 @SmsMessageId, @SmsLogId, @EventType, @ProviderCode, @ProviderStatus);
+                        BEGIN
+                            IF EXISTS
+                            (
+                                SELECT 1 FROM notification.SmsLogs
+                                WHERE TaskFlowSmsMessageId = @SmsMessageId
+                                  AND Status IN (N'RetryRequested', N'RetryProcessing')
+                            )
+                                SET @CanMarkSynced = 0;
+                            ELSE IF NOT EXISTS
+                            (
+                                SELECT 1 FROM notification.SmsLogs
+                                WHERE TaskFlowSmsMessageId = @SmsMessageId
+                            )
+                                INSERT notification.SmsLogs
+                                    (Mobile, Message, Status, ProviderMessageId, ErrorMessage, SentAt,
+                                     TaskFlowSmsMessageId, TaskFlowSmsLogId, EventType, ProviderCode, ProviderStatus)
+                                VALUES
+                                    (@Mobile, @Message, @Status, @ProviderMessageId, @ErrorMessage, @SentAt,
+                                     @SmsMessageId, @SmsLogId, @EventType, @ProviderCode, @ProviderStatus);
+                        END;
+
+                        SELECT @CanMarkSynced;
                         """, tenantConnection))
                     {
                         upsert.Parameters.Add("@SmsMessageId", SqlDbType.BigInt).Value = log.SmsMessageId;
@@ -133,7 +146,9 @@ public sealed class TenantSmsLogSyncService(
                         upsert.Parameters.Add("@SentAt", SqlDbType.DateTime2).Value = (object?)sentAt ?? DBNull.Value;
                         upsert.Parameters.Add("@ProviderCode", SqlDbType.NVarChar, 100).Value = (object?)log.ProviderCode ?? DBNull.Value;
                         upsert.Parameters.Add("@ProviderStatus", SqlDbType.Int).Value = (object?)log.ProviderStatus ?? DBNull.Value;
-                        await upsert.ExecuteNonQueryAsync(ct);
+                        var canMarkSynced = Convert.ToBoolean(await upsert.ExecuteScalarAsync(ct));
+                        if (!canMarkSynced)
+                            continue;
                     }
 
                     await using var centralMarkConnection = await jobs.OpenConnectionAsync(ct);
