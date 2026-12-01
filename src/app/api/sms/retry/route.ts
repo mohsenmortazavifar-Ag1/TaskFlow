@@ -36,9 +36,10 @@ export async function POST(request: Request) {
         SELECT SmsMessageId, TenantId, TenantDatabaseId, SubmissionState,
                SubmissionRetryCount, ProviderMessageId, AcceptedAt,
                WalletState, WalletReservationId, BillingStatus, BillingRetryCount,
-               WalletLastError, TenantChargeToman
-        FROM dbo.SmsMessages WITH (UPDLOCK, HOLDLOCK)
-        WHERE SmsMessageId = @SmsMessageId AND TenantId = @TenantId;
+               WalletLastError, TenantChargeToman, j.Status AS JobStatus
+        FROM dbo.SmsMessages m WITH (UPDLOCK, HOLDLOCK)
+        LEFT JOIN dbo.Jobs j ON j.JobId = m.JobId
+        WHERE m.SmsMessageId = @SmsMessageId AND m.TenantId = @TenantId;
       `);
 
     const sms = read.recordset[0];
@@ -65,8 +66,14 @@ export async function POST(request: Request) {
       sms.WalletState === 0 &&
       sms.WalletLastError === "InsufficientBalance" &&
       noProviderAcceptance;
+    const genericJobExhausted =
+      sms.SubmissionState === 0 &&
+      sms.JobStatus === 4 &&
+      [0, 1, 3].includes(sms.WalletState) &&
+      (sms.WalletState !== 1 || Boolean(sms.WalletReservationId)) &&
+      noProviderAcceptance;
 
-    if (!ambiguousExhausted && !providerRejected && !insufficientCreditExhausted) {
+    if (!ambiguousExhausted && !providerRejected && !insufficientCreditExhausted && !genericJobExhausted) {
       await transaction.rollback();
       return NextResponse.json({
         error: "این پیامک در وضعیت قابل ارسال مجدد نیست یا هنوز تلاش‌های خودکار آن تمام نشده است.",
