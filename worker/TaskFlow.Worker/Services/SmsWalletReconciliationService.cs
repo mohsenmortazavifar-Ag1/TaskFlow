@@ -70,7 +70,7 @@ public sealed class SmsWalletReconciliationService(
             try
             {
                 var transactionId = await wallet.FinalizeAsync(
-                    item.ReservationId, capture, ct);
+                    item.ReservationId, capture, ct, description);
 
                 await using var connection = await jobs.OpenConnectionAsync(ct);
                 await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(ct);
