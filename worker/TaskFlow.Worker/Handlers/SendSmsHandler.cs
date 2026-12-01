@@ -20,7 +20,6 @@ public sealed class SendSmsHandler(
     TenantSqlConnectionFactory tenantConnections,
     TenantDatabaseLock tenantLock,
     ISmsGateway gateway,
-    IOptions<SmsDeliveryOptions> deliveryOptions,
     IOptions<SmsBillingOptions> billingOptions,
     ILogger<SendSmsHandler> logger) : IJobHandler
 {
