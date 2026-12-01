@@ -148,7 +148,16 @@ public sealed class TenantSmsLogSyncService(
                         upsert.Parameters.Add("@ProviderStatus", SqlDbType.Int).Value = (object?)log.ProviderStatus ?? DBNull.Value;
                         var canMarkSynced = Convert.ToBoolean(await upsert.ExecuteScalarAsync(ct));
                         if (!canMarkSynced)
+                        {
+                            await using var defer = new SqlCommand("""
+                                UPDATE dbo.SmsLogs
+                                SET TenantSyncNextAttemptAt = DATEADD(SECOND, 10, SYSUTCDATETIME())
+                                WHERE SmsLogId = @SmsLogId AND TenantSyncedAt IS NULL;
+                                """, await jobs.OpenConnectionAsync(ct));
+                            defer.Parameters.Add("@SmsLogId", SqlDbType.BigInt).Value = log.SmsLogId;
+                            await defer.ExecuteNonQueryAsync(ct);
                             continue;
+                        }
                     }
 
                     await using var centralMarkConnection = await jobs.OpenConnectionAsync(ct);
