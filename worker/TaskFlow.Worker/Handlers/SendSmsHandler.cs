@@ -10,8 +10,8 @@ using TaskFlow.Worker.Services;
 namespace TaskFlow.Worker.Handlers;
 
 /// <summary>
-/// Sends each SmsMessage at most once from this application. The durable SubmissionState
-/// is claimed before the external HTTP call. Ambiguous provider outcomes are never retried.
+/// Sends SMS messages through a durable submission claim. Ambiguous provider outcomes
+/// are retried by SmsAmbiguousSubmissionRetryService with a bounded retry policy.
 /// </summary>
 public sealed class SendSmsHandler(
     JobRepository jobs,
@@ -396,8 +396,8 @@ public sealed class SendSmsHandler(
             await PersistSubmissionFailureAsync(connection, sms, 4, "SubmissionUnknown", ex.Message);
             if (activeReservationId.HasValue)
                 await MarkWalletStateAsync(connection, sms, 4, null, ex.Message, ex.Message, CancellationToken.None);
-            logger.LogError(ex,
-                "SMS message {SmsMessageId} has an ambiguous provider outcome. Automatic resend is blocked.",
+            logger.LogWarning(ex,
+                "SMS message {SmsMessageId} has an ambiguous provider outcome. A bounded automatic retry has been scheduled when eligible.",
                 sms.SmsMessageId);
             return;
         }
@@ -610,6 +610,13 @@ public sealed class SendSmsHandler(
                 SET SubmissionState = @State,
                     DeliveryState = 5,
                     NextDeliveryCheckAt = NULL,
+                    SubmissionRetryAfter = CASE
+                        WHEN @State <> 4 OR ProviderMessageId IS NOT NULL THEN NULL
+                        WHEN SubmissionRetryCount = 0 THEN DATEADD(MINUTE, 2, SYSUTCDATETIME())
+                        WHEN SubmissionRetryCount = 1 THEN DATEADD(MINUTE, 10, SYSUTCDATETIME())
+                        WHEN SubmissionRetryCount = 2 THEN DATEADD(MINUTE, 30, SYSUTCDATETIME())
+                        ELSE NULL
+                    END,
                     LastError = @Error
                 WHERE SmsMessageId = @SmsMessageId
                   AND TenantId = @TenantId
