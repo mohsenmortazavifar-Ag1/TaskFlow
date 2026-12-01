@@ -23,7 +23,7 @@ export async function GET(request: Request) {
         FROM dbo.SmsMessages
         WHERE (SubmissionState = 4 AND SubmissionRetryCount >= 3)
            OR (WalletState = 4 AND (SubmissionState <> 4 OR SubmissionRetryCount >= 3))
-           OR (WalletState = 1 AND SubmissionState = 2 AND DeliveryState IN (4,5))
+
         ORDER BY SubmissionStartedAt, SmsMessageId
         OFFSET @offset ROWS FETCH NEXT @size ROWS ONLY;
       `);
