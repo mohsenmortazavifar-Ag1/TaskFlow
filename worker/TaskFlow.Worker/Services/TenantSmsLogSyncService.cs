@@ -105,9 +105,15 @@ public sealed class TenantSmsLogSyncService(
                             EventType = @EventType,
                             ProviderCode = @ProviderCode,
                             ProviderStatus = @ProviderStatus
-                        WHERE TaskFlowSmsMessageId = @SmsMessageId;
+                        WHERE TaskFlowSmsMessageId = @SmsMessageId
+                          AND EventType <> N'ManualRetryQueued';
 
                         IF @@ROWCOUNT = 0
+                           AND NOT EXISTS
+                           (
+                               SELECT 1 FROM notification.SmsLogs
+                               WHERE TaskFlowSmsMessageId = @SmsMessageId
+                           )
                             INSERT notification.SmsLogs
                                 (Mobile, Message, Status, ProviderMessageId, ErrorMessage, SentAt,
                                  TaskFlowSmsMessageId, TaskFlowSmsLogId, EventType, ProviderCode, ProviderStatus)
