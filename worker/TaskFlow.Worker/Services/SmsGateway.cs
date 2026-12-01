@@ -8,13 +8,6 @@ namespace TaskFlow.Worker.Services;
 
 public sealed record SmsSendResult(string? ProviderMessageId);
 
-public sealed record SmsDeliveryResult(
-    bool IsSuccess,
-    int DeliveryStatus,
-    int ResponseCode,
-    string? Message,
-    string? Error);
-
 public sealed class SmsGatewayConfigurationException(string message) : InvalidOperationException(message);
 
 public sealed class SmsProviderRejectedException(string message) : Exception(message);
@@ -31,9 +24,6 @@ public interface ISmsGateway
         string idempotencyKey,
         CancellationToken cancellationToken);
 
-    Task<SmsDeliveryResult> CheckDeliveryAsync(
-        string providerMessageId,
-        CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -57,13 +47,6 @@ public sealed class HttpSmsGateway(
         int SendStatus,
         string? Mobile,
         string? ReqID);
-
-    private sealed record ParsGreenDeliveryResponse(
-        int DeliveryStatus,
-        bool R_Success,
-        int R_Code,
-        string? R_Error,
-        string? R_Message);
 
     public void Validate(SmsMessage message)
     {
@@ -161,7 +144,17 @@ public sealed class HttpSmsGateway(
             throw new SmsSubmissionOutcomeUnknownException(
                 "ParsGreen returned an empty SendSms response; provider acceptance is unknown.");
 
-        if (!result.R_Success)
+        // A send is successful only when both provider fields match the exact
+        // contract requested by the application: R_Success=true and SuccessCount=1.
+        if (result.R_Success && result.SuccessCount == 0)
+            throw new SmsProviderRejectedException(
+                $"ParsGreen returned R_Success=true but SuccessCount=0. Message: {Trim(result.R_Message ?? "No successful recipient")}");
+
+        if (result.R_Success && result.SuccessCount != 1)
+            throw new SmsSubmissionOutcomeUnknownException(
+                $"ParsGreen returned R_Success=true with unexpected SuccessCount={result.SuccessCount}; the response does not meet the exact success criteria. Response: {Trim(body)}");
+
+        if (!result.R_Success && result.SuccessCount == 0)
         {
             var providerError = !string.IsNullOrWhiteSpace(result.R_Error)
                 ? result.R_Error
@@ -170,10 +163,9 @@ public sealed class HttpSmsGateway(
                 $"ParsGreen rejected SMS (code {result.R_Code}): {Trim(providerError ?? "Unknown provider error")}");
         }
 
-        if (result.SuccessCount < 1)
-            throw new SmsProviderRejectedException(
-                $"ParsGreen returned R_Success=true but SuccessCount={result.SuccessCount}. " +
-                $"Message: {Trim(result.R_Message ?? "No provider message")}");
+        if (!result.R_Success || result.SuccessCount != 1)
+            throw new SmsSubmissionOutcomeUnknownException(
+                $"ParsGreen returned inconsistent send result (R_Success={result.R_Success}, SuccessCount={result.SuccessCount}); the response does not meet the exact success criteria. Response: {Trim(body)}");
 
         var providerMessageId = result.DataList?
             .FirstOrDefault(x =>
@@ -185,64 +177,8 @@ public sealed class HttpSmsGateway(
             .FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.ReqID))
             ?.ReqID;
 
-        // SuccessCount is provider acceptance, not delivery. ReqID is required for CheckDelivery.
+        // ReqID is optional: provider success is determined by R_Success + SuccessCount.
         return new SmsSendResult(providerMessageId);
-    }
-
-    public async Task<SmsDeliveryResult> CheckDeliveryAsync(
-        string providerMessageId,
-        CancellationToken cancellationToken)
-    {
-        var config = options.Value;
-        if (string.IsNullOrWhiteSpace(config.BaseUrl) || string.IsNullOrWhiteSpace(config.ApiKey))
-            throw new SmsGatewayConfigurationException(
-                "SmsGateway:BaseUrl and SmsGateway:ApiKey are required for CheckDelivery.");
-        if (!Uri.TryCreate(config.BaseUrl, UriKind.Absolute, out var baseUri) ||
-            (baseUri.Scheme != Uri.UriSchemeHttps && !baseUri.IsLoopback))
-            throw new SmsGatewayConfigurationException(
-                "SmsGateway:BaseUrl must be a valid HTTPS URL (HTTP is allowed only for loopback development).");
-        if (string.IsNullOrWhiteSpace(providerMessageId))
-            throw new ArgumentException("Provider message ID is required.", nameof(providerMessageId));
-
-        var path = string.IsNullOrWhiteSpace(config.CheckDeliveryPath)
-            ? "Apiv2/Message/CheckDelivery"
-            : config.CheckDeliveryPath.TrimStart('/');
-
-        using var request = new HttpRequestMessage(HttpMethod.Post, path)
-        {
-            Content = JsonContent.Create(new { RecId = providerMessageId })
-        };
-        AddProviderHeaders(request, config.ApiKey);
-
-        using var response = await http.SendAsync(
-            request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        var body = await response.Content.ReadAsStringAsync(cancellationToken);
-        if (!response.IsSuccessStatusCode)
-            throw new HttpRequestException(
-                $"ParsGreen CheckDelivery returned HTTP {(int)response.StatusCode} ({response.ReasonPhrase}): {Trim(body)}",
-                null, response.StatusCode);
-
-        ParsGreenDeliveryResponse? result;
-        try
-        {
-            result = JsonSerializer.Deserialize<ParsGreenDeliveryResponse>(
-                body, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-        }
-        catch (JsonException ex)
-        {
-            throw new InvalidOperationException(
-                $"ParsGreen returned invalid CheckDelivery JSON: {Trim(body)}", ex);
-        }
-
-        if (result is null)
-            throw new InvalidOperationException("ParsGreen returned an empty CheckDelivery response.");
-
-        return new SmsDeliveryResult(
-            result.R_Success,
-            result.DeliveryStatus,
-            result.R_Code,
-            result.R_Message,
-            result.R_Error);
     }
 
     private static void AddProviderHeaders(HttpRequestMessage request, string apiKey)
