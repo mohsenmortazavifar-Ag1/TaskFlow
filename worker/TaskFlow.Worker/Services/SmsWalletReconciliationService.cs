@@ -5,8 +5,9 @@ using TaskFlow.Worker.Data;
 namespace TaskFlow.Worker.Services;
 
 /// <summary>
-/// Captures only provider-confirmed delivered messages and releases only definitively
-/// rejected or undelivered submissions. Ambiguous delivery remains reserved. Finalization procedures are idempotent.
+/// Captures provider-confirmed delivered messages, captures ambiguous submissions
+/// under the approved billing policy, and releases only definitively rejected or undelivered submissions.
+/// Finalization procedures are idempotent.
 /// </summary>
 public sealed class SmsWalletReconciliationService(
     JobRepository jobs,
@@ -39,7 +40,11 @@ public sealed class SmsWalletReconciliationService(
             SELECT TOP (100) SmsMessageId, TenantId, WalletReservationId, SubmissionState, DeliveryState
             FROM dbo.SmsMessages
             WHERE WalletState IN (1,4)
-              AND (SubmissionState = 3 OR (SubmissionState = 2 AND DeliveryState IN (2,3)))
+              AND (
+                    SubmissionState = 3
+                    OR (SubmissionState = 2 AND DeliveryState IN (2,3))
+                    OR SubmissionState = 4
+                  )
               AND WalletReservationId IS NOT NULL
               AND (WalletNextRetryAt IS NULL OR WalletNextRetryAt <= SYSUTCDATETIME())
             ORDER BY COALESCE(WalletReservedAt, CreatedAt), SmsMessageId;
@@ -54,38 +59,69 @@ public sealed class SmsWalletReconciliationService(
         foreach (var item in pending)
         {
             ct.ThrowIfCancellationRequested();
-            var capture = item.SubmissionState == 2 && item.DeliveryState == 2;
+            var ambiguous = item.SubmissionState == 4;
+            var capture = ambiguous || (item.SubmissionState == 2 && item.DeliveryState == 2);
+            var description = ambiguous
+                ? "Capture reserved SMS credit under the approved ambiguous-submission billing policy. Provider acceptance remains unknown."
+                : capture
+                    ? "Capture reserved SMS credit after provider-confirmed delivery."
+                    : "Release reserved SMS credit after definitive provider rejection or undelivered result.";
+
             try
             {
-                var transactionId = await wallet.FinalizeAsync(item.ReservationId, capture, ct);
+                var transactionId = await wallet.FinalizeAsync(
+                    item.ReservationId, capture, ct, ambiguous ? description : null);
+
                 await using var connection = await jobs.OpenConnectionAsync(ct);
-                await using var update = new SqlCommand("""
-                    UPDATE dbo.SmsMessages
-                    SET WalletState = @WalletState,
-                        WalletTransactionId = @WalletTransactionId,
-                        WalletFinalizedAt = COALESCE(WalletFinalizedAt, SYSUTCDATETIME()),
-                        WalletLastError = NULL,
-                        WalletNextRetryAt = NULL,
-                        BillingStatus = CASE WHEN @WalletState = 2 THEN 2 ELSE BillingStatus END
-                    WHERE SmsMessageId = @SmsMessageId
-                      AND TenantId = @TenantId
-                      AND WalletReservationId = @ReservationId
-                      AND SubmissionState = @SubmissionState
-                      AND DeliveryState = @DeliveryState
-                      AND WalletState IN (1,4);
-                    """, connection);
-                update.Parameters.Add("@WalletState", SqlDbType.TinyInt).Value = capture ? (byte)2 : (byte)3;
-                update.Parameters.Add("@WalletTransactionId", SqlDbType.BigInt).Value = transactionId;
-                update.Parameters.Add("@SmsMessageId", SqlDbType.BigInt).Value = item.SmsMessageId;
-                update.Parameters.Add("@TenantId", SqlDbType.BigInt).Value = item.TenantId;
-                update.Parameters.Add("@ReservationId", SqlDbType.UniqueIdentifier).Value = item.ReservationId;
-                update.Parameters.Add("@SubmissionState", SqlDbType.TinyInt).Value = item.SubmissionState;
-                update.Parameters.Add("@DeliveryState", SqlDbType.TinyInt).Value = item.DeliveryState;
-                var changed = await update.ExecuteNonQueryAsync(ct);
-                if (changed > 0)
-                    logger.LogInformation(
-                        "Reconciled SMS wallet {Action} for message {SmsMessageId}.",
-                        capture ? "capture" : "release", item.SmsMessageId);
+                await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+                try
+                {
+                    await using var update = new SqlCommand("""
+                        UPDATE dbo.SmsMessages
+                        SET WalletState = @WalletState,
+                            WalletTransactionId = @WalletTransactionId,
+                            WalletFinalizedAt = COALESCE(WalletFinalizedAt, SYSUTCDATETIME()),
+                            WalletLastError = NULL,
+                            WalletNextRetryAt = NULL,
+                            BillingStatus = CASE WHEN @WalletState = 2 THEN 2 ELSE BillingStatus END
+                        WHERE SmsMessageId = @SmsMessageId
+                          AND TenantId = @TenantId
+                          AND WalletReservationId = @ReservationId
+                          AND SubmissionState = @SubmissionState
+                          AND DeliveryState = @DeliveryState
+                          AND WalletState IN (1,4);
+                        """, connection, transaction);
+                    update.Parameters.Add("@WalletState", SqlDbType.TinyInt).Value = capture ? (byte)2 : (byte)3;
+                    update.Parameters.Add("@WalletTransactionId", SqlDbType.BigInt).Value = transactionId;
+                    update.Parameters.Add("@SmsMessageId", SqlDbType.BigInt).Value = item.SmsMessageId;
+                    update.Parameters.Add("@TenantId", SqlDbType.BigInt).Value = item.TenantId;
+                    update.Parameters.Add("@ReservationId", SqlDbType.UniqueIdentifier).Value = item.ReservationId;
+                    update.Parameters.Add("@SubmissionState", SqlDbType.TinyInt).Value = item.SubmissionState;
+                    update.Parameters.Add("@DeliveryState", SqlDbType.TinyInt).Value = item.DeliveryState;
+                    var changed = await update.ExecuteNonQueryAsync(ct);
+
+                    if (changed > 0 && ambiguous)
+                    {
+                        await using var log = new SqlCommand("""
+                            INSERT dbo.SmsLogs(SmsMessageId, EventType, Description)
+                            VALUES(@SmsMessageId, N'WalletCapturedAmbiguous', @Description);
+                            """, connection, transaction);
+                        log.Parameters.Add("@SmsMessageId", SqlDbType.BigInt).Value = item.SmsMessageId;
+                        log.Parameters.Add("@Description", SqlDbType.NVarChar, 1000).Value = description;
+                        await log.ExecuteNonQueryAsync(ct);
+                    }
+
+                    await transaction.CommitAsync(ct);
+                    if (changed > 0)
+                        logger.LogInformation(
+                            "Reconciled SMS wallet {Action} for message {SmsMessageId}; submission state is {SubmissionState}.",
+                            capture ? "capture" : "release", item.SmsMessageId, item.SubmissionState);
+                }
+                catch
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
+                    throw;
+                }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
