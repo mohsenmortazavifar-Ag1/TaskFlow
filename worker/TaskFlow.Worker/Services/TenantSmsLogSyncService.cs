@@ -215,11 +215,19 @@ public sealed class TenantSmsLogSyncService(
             return log.WalletState == 3;
 
         // Insufficient-credit retries are automatic up to ten times.
-        return log.SubmissionState == 0 &&
-               log.BillingStatus == 3 &&
-               log.BillingRetryCount >= 10 &&
-               log.WalletState == 0 &&
-               log.WalletLastError == "InsufficientBalance";
+        var insufficientCreditExhausted = log.SubmissionState == 0 &&
+            log.BillingStatus == 3 &&
+            log.BillingRetryCount >= 10 &&
+            log.WalletState == 0 &&
+            log.WalletLastError == "InsufficientBalance";
+
+        // Other worker failures become retryable only after the central job reaches Dead/Failed.
+        var genericJobExhausted = log.SubmissionState == 0 &&
+            log.JobStatus == 4 &&
+            log.WalletState is 0 or 1 or 3 &&
+            (log.WalletState != 1 || log.WalletReservationId.HasValue);
+
+        return insufficientCreditExhausted || genericJobExhausted;
     }
 
     private static bool IsErrorEvent(string eventType) => eventType is
