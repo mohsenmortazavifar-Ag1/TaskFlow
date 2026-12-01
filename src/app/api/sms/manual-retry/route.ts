@@ -60,6 +60,14 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "پیامک مبدا پیدا نشد." }, { status: 404 });
       }
 
+      if (source.TenantDatabaseId === null) {
+        await transaction.rollback();
+        return NextResponse.json(
+          { error: "شناسه دیتابیس مالک پیامک مشخص نیست؛ امکان ایجاد پیامک جدید وجود ندارد." },
+          { status: 409 },
+        );
+      }
+
       const isAmbiguous = source.SubmissionState === 4;
       const isProviderRejected = source.SubmissionState === 3;
       const isConfirmedUndelivered = source.SubmissionState === 2 && source.DeliveryState === 3;
