@@ -19,8 +19,10 @@ public sealed class TenantSmsLogSyncService(
 {
     private sealed record PendingLog(long SmsLogId, long SmsMessageId, long TenantId, long TenantDatabaseId,
         string Mobile, string Message, string EventType, string? ProviderCode, string? ProviderMessageId,
-        string Description, int? ProviderStatus, byte SubmissionState, byte DeliveryState,
-        DateTime? AcceptedAt, DateTime? DeliveredAt, string? LastError);
+        string Description, int? ProviderStatus, byte SubmissionState, short SubmissionRetryCount,
+        byte DeliveryState, byte WalletState, Guid? WalletReservationId, long? TenantChargeToman,
+        byte BillingStatus, short BillingRetryCount, string? WalletLastError,
+        DateTime? AcceptedAt, DateTime? DeliveredAt, string? LastError, string? ProviderMessageId);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -44,8 +46,10 @@ public sealed class TenantSmsLogSyncService(
             SELECT TOP (250)
                 l.SmsLogId, m.SmsMessageId, m.TenantId, m.TenantDatabaseId,
                 m.Mobile, m.Message, l.EventType, l.ProviderCode, m.ProviderMessageId,
-                l.Description, m.ProviderDeliveryStatus, m.SubmissionState, m.DeliveryState,
-                m.AcceptedAt, m.DeliveredAt, m.LastError
+                l.Description, m.ProviderDeliveryStatus, m.SubmissionState, m.SubmissionRetryCount,
+                m.DeliveryState, m.WalletState, m.WalletReservationId, m.TenantChargeToman,
+                m.BillingStatus, m.BillingRetryCount, m.WalletLastError,
+                m.AcceptedAt, m.DeliveredAt, m.LastError, m.ProviderMessageId
             FROM dbo.SmsLogs l
             INNER JOIN dbo.SmsMessages m ON m.SmsMessageId = l.SmsMessageId
             WHERE l.TenantSyncedAt IS NULL
@@ -62,10 +66,15 @@ public sealed class TenantSmsLogSyncService(
                     reader.IsDBNull(8) ? null : reader.GetString(8),
                     reader.IsDBNull(9) ? "" : reader.GetString(9),
                     reader.IsDBNull(10) ? null : reader.GetInt32(10),
-                    reader.GetByte(11), reader.GetByte(12),
-                    reader.IsDBNull(13) ? null : reader.GetDateTime(13),
-                    reader.IsDBNull(14) ? null : reader.GetDateTime(14),
-                    reader.IsDBNull(15) ? null : reader.GetString(15)));
+                    reader.GetByte(11), reader.GetInt16(12), reader.GetByte(13),
+                    reader.GetByte(14), reader.IsDBNull(15) ? null : reader.GetGuid(15),
+                    reader.IsDBNull(16) ? null : reader.GetInt64(16),
+                    reader.GetByte(17), reader.GetInt16(18),
+                    reader.IsDBNull(19) ? null : reader.GetString(19),
+                    reader.IsDBNull(20) ? null : reader.GetDateTime(20),
+                    reader.IsDBNull(21) ? null : reader.GetDateTime(21),
+                    reader.IsDBNull(22) ? null : reader.GetString(22),
+                    reader.IsDBNull(23) ? null : reader.GetString(23)));
         }
 
         foreach (var group in pending.GroupBy(x => (x.TenantId, x.TenantDatabaseId)))
@@ -88,7 +97,8 @@ public sealed class TenantSmsLogSyncService(
 
                 foreach (var log in group)
                 {
-                    var status = MapTenantStatus(log.SubmissionState, log.EventType);
+                    var status = MapTenantStatus(log.SubmissionState, log.SubmissionRetryCount, log.EventType);
+                    var retryEligible = CanManuallyRetry(log);
                     var errorMessage = IsErrorEvent(log.EventType) ? log.Description :
                         (log.SubmissionState == 4 || log.DeliveryState is 4 or 5 ? log.LastError : null);
                     var sentAt = log.AcceptedAt;
@@ -104,16 +114,21 @@ public sealed class TenantSmsLogSyncService(
                             TaskFlowSmsLogId = @SmsLogId,
                             EventType = @EventType,
                             ProviderCode = @ProviderCode,
-                            ProviderStatus = @ProviderStatus
+                            ProviderStatus = @ProviderStatus,
+                            TaskFlowRetryEligible = @RetryEligible,
+                            TaskFlowRetryChargeToman = @RetryChargeToman,
+                            TaskFlowRetryWalletState = @RetryWalletState
                         WHERE TaskFlowSmsMessageId = @SmsMessageId;
 
                         IF @@ROWCOUNT = 0
                             INSERT notification.SmsLogs
                                 (Mobile, Message, Status, ProviderMessageId, ErrorMessage, SentAt,
-                                 TaskFlowSmsMessageId, TaskFlowSmsLogId, EventType, ProviderCode, ProviderStatus)
+                                 TaskFlowSmsMessageId, TaskFlowSmsLogId, EventType, ProviderCode, ProviderStatus,
+                                 TaskFlowRetryEligible, TaskFlowRetryChargeToman, TaskFlowRetryWalletState)
                             VALUES
                                 (@Mobile, @Message, @Status, @ProviderMessageId, @ErrorMessage, @SentAt,
-                                 @SmsMessageId, @SmsLogId, @EventType, @ProviderCode, @ProviderStatus);
+                                 @SmsMessageId, @SmsLogId, @EventType, @ProviderCode, @ProviderStatus,
+                                 @RetryEligible, @RetryChargeToman, @RetryWalletState);
                         """, tenantConnection))
                     {
                         upsert.Parameters.Add("@SmsMessageId", SqlDbType.BigInt).Value = log.SmsMessageId;
@@ -127,6 +142,9 @@ public sealed class TenantSmsLogSyncService(
                         upsert.Parameters.Add("@SentAt", SqlDbType.DateTime2).Value = (object?)sentAt ?? DBNull.Value;
                         upsert.Parameters.Add("@ProviderCode", SqlDbType.NVarChar, 100).Value = (object?)log.ProviderCode ?? DBNull.Value;
                         upsert.Parameters.Add("@ProviderStatus", SqlDbType.Int).Value = (object?)log.ProviderStatus ?? DBNull.Value;
+                        upsert.Parameters.Add("@RetryEligible", SqlDbType.Bit).Value = retryEligible;
+                        upsert.Parameters.Add("@RetryChargeToman", SqlDbType.BigInt).Value = (object?)log.TenantChargeToman ?? DBNull.Value;
+                        upsert.Parameters.Add("@RetryWalletState", SqlDbType.TinyInt).Value = log.WalletState;
                         await upsert.ExecuteNonQueryAsync(ct);
                     }
 
@@ -163,9 +181,9 @@ public sealed class TenantSmsLogSyncService(
         }
     }
 
-    private static string MapTenantStatus(byte submissionState, string eventType)
+    private static string MapTenantStatus(byte submissionState, short submissionRetryCount, string eventType)
     {
-        if (submissionState == 4) return "Pending";
+        if (submissionState == 4) return submissionRetryCount >= 3 ? "Failed" : "Pending";
         if (submissionState == 3 || eventType is "ProviderRejected" or "InsufficientBalance" or "WalletReservationFailed" or "ReminderCancelled")
             return "Failed";
         if (submissionState != 2) return "Pending";
@@ -173,6 +191,29 @@ public sealed class TenantSmsLogSyncService(
         // A successful ParsGreen SendSms response is the final success signal.
         // Do not infer customer handset delivery from CheckDelivery.
         return "Sent";
+    }
+
+    private static bool CanManuallyRetry(PendingLog log)
+    {
+        if (!string.IsNullOrWhiteSpace(log.ProviderMessageId) || log.WalletState == 4)
+            return false;
+
+        // Ambiguous submissions retain their original wallet reservation.
+        if (log.SubmissionState == 4)
+            return log.SubmissionRetryCount >= 3 &&
+                   log.WalletState == 1 &&
+                   log.WalletReservationId.HasValue;
+
+        // A definitive provider rejection releases the old reservation.
+        if (log.SubmissionState == 3)
+            return log.WalletState == 3;
+
+        // Insufficient-credit retries are automatic up to ten times.
+        return log.SubmissionState == 0 &&
+               log.BillingStatus == 3 &&
+               log.BillingRetryCount >= 10 &&
+               log.WalletState == 0 &&
+               log.WalletLastError == "InsufficientBalance";
     }
 
     private static bool IsErrorEvent(string eventType) => eventType is
