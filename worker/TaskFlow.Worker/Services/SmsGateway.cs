@@ -38,7 +38,8 @@ public interface ISmsGateway
 
 /// <summary>
 /// ParsGreen Apiv2 adapter. ParsGreen does not document provider-side idempotency.
-/// Submission ambiguity is surfaced explicitly so the caller never blindly resends.
+/// Submission ambiguity is surfaced explicitly; the caller applies a bounded retry policy
+/// and accepts the documented risk of a duplicate SMS when the provider outcome is unknown.
 /// </summary>
 public sealed class HttpSmsGateway(
     HttpClient http,
