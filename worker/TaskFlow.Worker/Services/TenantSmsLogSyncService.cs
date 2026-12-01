@@ -22,7 +22,7 @@ public sealed class TenantSmsLogSyncService(
         string Description, int? ProviderStatus, byte SubmissionState, short SubmissionRetryCount,
         byte DeliveryState, byte WalletState, Guid? WalletReservationId, long? TenantChargeToman,
         byte BillingStatus, short BillingRetryCount, string? WalletLastError,
-        DateTime? AcceptedAt, DateTime? DeliveredAt, string? LastError);
+        DateTime? AcceptedAt, DateTime? DeliveredAt, string? LastError, byte? JobStatus);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -30,7 +30,11 @@ public sealed class TenantSmsLogSyncService(
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
         while (!stoppingToken.IsCancellationRequested)
         {
-            try { await SyncBatchAsync(stoppingToken); }
+            try
+            {
+                await CreateTerminalJobFailureEventsAsync(stoppingToken);
+                await SyncBatchAsync(stoppingToken);
+            }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception ex) { logger.LogError(ex, "Tenant SMS log synchronization cycle failed."); }
             try { await timer.WaitForNextTickAsync(stoppingToken); }
@@ -49,9 +53,10 @@ public sealed class TenantSmsLogSyncService(
                 l.Description, m.ProviderDeliveryStatus, m.SubmissionState, m.SubmissionRetryCount,
                 m.DeliveryState, m.WalletState, m.WalletReservationId, m.TenantChargeToman,
                 m.BillingStatus, m.BillingRetryCount, m.WalletLastError,
-                m.AcceptedAt, m.DeliveredAt, m.LastError
+                m.AcceptedAt, m.DeliveredAt, m.LastError, j.Status
             FROM dbo.SmsLogs l
             INNER JOIN dbo.SmsMessages m ON m.SmsMessageId = l.SmsMessageId
+            LEFT JOIN dbo.Jobs j ON j.JobId = m.JobId
             WHERE l.TenantSyncedAt IS NULL
               AND (l.TenantSyncNextAttemptAt IS NULL OR l.TenantSyncNextAttemptAt <= SYSUTCDATETIME())
               AND m.TenantDatabaseId IS NOT NULL
@@ -73,7 +78,8 @@ public sealed class TenantSmsLogSyncService(
                     reader.IsDBNull(19) ? null : reader.GetString(19),
                     reader.IsDBNull(20) ? null : reader.GetDateTime(20),
                     reader.IsDBNull(21) ? null : reader.GetDateTime(21),
-                    reader.IsDBNull(22) ? null : reader.GetString(22)));
+                    reader.IsDBNull(22) ? null : reader.GetString(22),
+                    reader.IsDBNull(23) ? null : reader.GetByte(23)));
         }
 
         foreach (var group in pending.GroupBy(x => (x.TenantId, x.TenantDatabaseId)))
@@ -96,7 +102,7 @@ public sealed class TenantSmsLogSyncService(
 
                 foreach (var log in group)
                 {
-                    var status = MapTenantStatus(log.SubmissionState, log.SubmissionRetryCount, log.EventType);
+                    var status = MapTenantStatus(log.SubmissionState, log.SubmissionRetryCount, log.EventType, log.JobStatus);
                     var retryEligible = CanManuallyRetry(log);
                     var errorMessage = IsErrorEvent(log.EventType) ? log.Description :
                         (log.SubmissionState == 4 || log.DeliveryState is 4 or 5 ? log.LastError : null);
@@ -180,10 +186,11 @@ public sealed class TenantSmsLogSyncService(
         }
     }
 
-    private static string MapTenantStatus(byte submissionState, short submissionRetryCount, string eventType)
+    private static string MapTenantStatus(byte submissionState, short submissionRetryCount, string eventType, byte? jobStatus)
     {
         if (submissionState == 4) return submissionRetryCount >= 3 ? "Failed" : "Pending";
-        if (submissionState == 3 || eventType is "ProviderRejected" or "InsufficientBalance" or "WalletReservationFailed" or "ReminderCancelled")
+        if (submissionState == 3 || jobStatus == 4 ||
+            eventType is "ProviderRejected" or "InsufficientBalance" or "WalletReservationFailed" or "ReminderCancelled" or "WorkerJobFailed")
             return "Failed";
         if (submissionState != 2) return "Pending";
 
@@ -219,7 +226,50 @@ public sealed class TenantSmsLogSyncService(
         "ProviderRejected" or "SubmissionUnknown" or "Undelivered" or
         "DeliveryUnknown" or "DeliveryUnconfirmed" or "DeliveryCheckUnconfirmed" or
         "ReminderCancelled" or "InsufficientBalance" or "WalletReleased" or "WalletNeedsReview" or
-        "ManualSubmissionConfirmedRejected" or "WalletReservationFailed";
+        "ManualSubmissionConfirmedRejected" or "WalletReservationFailed" or "WorkerJobFailed";
+
+    private async Task CreateTerminalJobFailureEventsAsync(CancellationToken ct)
+    {
+        await using var connection = await jobs.OpenConnectionAsync(ct);
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(
+            System.Data.IsolationLevel.Serializable, ct);
+        try
+        {
+            await using var command = new SqlCommand("""
+                INSERT dbo.SmsLogs
+                    (SmsMessageId, ProviderCode, ProviderMessageId, EventType, Description)
+                SELECT m.SmsMessageId, m.ProviderCode, m.ProviderMessageId, N'WorkerJobFailed',
+                       CONCAT(N'Worker JobId=', j.JobId, N' exhausted ', j.AttemptCount,
+                              N' attempts. ', LEFT(COALESCE(j.LastError, N'No job error was recorded.'), 700))
+                FROM dbo.SmsMessages m
+                INNER JOIN dbo.Jobs j ON j.JobId = m.JobId
+                WHERE j.JobType = N'SendSms'
+                  AND j.Status = 4
+                  AND m.SubmissionState = 0
+                  AND m.ProviderMessageId IS NULL
+                  AND m.AcceptedAt IS NULL
+                  AND m.WalletState IN (0, 1, 3)
+                  AND (m.WalletState <> 1 OR m.WalletReservationId IS NOT NULL)
+                  AND NOT EXISTS
+                  (
+                      SELECT 1
+                      FROM dbo.SmsLogs l WITH (UPDLOCK, HOLDLOCK)
+                      WHERE l.SmsMessageId = m.SmsMessageId
+                        AND l.EventType = N'WorkerJobFailed'
+                        AND l.Description LIKE CONCAT(N'Worker JobId=', j.JobId, N' %')
+                  );
+                """, connection, transaction);
+            var count = await command.ExecuteNonQueryAsync(ct);
+            await transaction.CommitAsync(ct);
+            if (count > 0)
+                logger.LogWarning("Projected {Count} exhausted SendSms jobs as terminal tenant-visible failures.", count);
+        }
+        catch
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
+        }
+    }
 
     private async Task DeferTenantLogsAsync(long tenantDatabaseId, int delayMinutes, string error, CancellationToken ct)
     {
