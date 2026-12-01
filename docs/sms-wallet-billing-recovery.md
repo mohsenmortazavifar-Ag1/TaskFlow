@@ -12,6 +12,14 @@
 
 ## Ambiguous provider submissions
 
+The approved operational policy captures the wallet reservation for every message with
+`SubmissionState=4` without requiring a provider-console lookup. The SMS submission state
+remains ambiguous (`Pending` in tenant history with an explicit "result unknown" event);
+capturing the wallet reservation is a billing decision and must never be represented as
+proof that the provider accepted or delivered the SMS. Automatic resend remains blocked.
+A user-initiated retry, after explicit warning/confirmation, creates a new SMS attempt and
+a separate wallet reservation.
+
 These internal API endpoints require the TaskFlow API key:
 
 - `GET /api/sms/reconciliation/needs-review?page=1&pageSize=50`
