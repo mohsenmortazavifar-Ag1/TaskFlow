@@ -132,8 +132,8 @@ public sealed class SendSmsHandler(
             tenantChargeToman = reader.IsDBNull(10) ? null : reader.GetInt64(10);
         }
 
-        // Any non-pending state is a hard no-resend guard. Sending/Unknown requires
-        // reconciliation; Accepted is handled only by the delivery checker.
+        // Any non-pending state is a hard no-resend guard. Accepted means ParsGreen
+        // confirmed the send request with R_Success=true and SuccessCount=1.
         if (submissionState != 0)
         {
             logger.LogWarning(
@@ -404,11 +404,8 @@ public sealed class SendSmsHandler(
             return;
         }
 
-        var hasProviderId = !string.IsNullOrWhiteSpace(result.ProviderMessageId);
-        var firstCheckDelay = Math.Clamp(deliveryOptions.Value.FirstCheckDelaySeconds, 30, 3600);
-        var acceptedDescription = hasProviderId
-            ? "ParsGreen accepted the SMS request. Delivery has not yet been confirmed."
-            : "ParsGreen accepted the SMS request but returned no ReqID; delivery tracking is unavailable.";
+        var acceptedDescription =
+            "ParsGreen confirmed successful submission (R_Success=true, SuccessCount=1).";
 
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(cancellationToken);
         try
@@ -419,13 +416,9 @@ public sealed class SendSmsHandler(
                     SubmissionState = 2,
                     ProviderMessageId = @ProviderMessageId,
                     AcceptedAt = SYSUTCDATETIME(),
-                    DeliveryState = CASE WHEN @HasProviderId = 1 THEN 1 ELSE 5 END,
-                    NextDeliveryCheckAt = CASE
-                        WHEN @HasProviderId = 1 THEN DATEADD(SECOND, @FirstCheckDelaySeconds, SYSUTCDATETIME())
-                        ELSE NULL
-                    END,
-                    LastError = CASE WHEN @HasProviderId = 1 THEN NULL
-                        ELSE N'Accepted by ParsGreen, but ReqID was not returned; CheckDelivery cannot be called.' END
+                    DeliveryState = 2,
+                    NextDeliveryCheckAt = NULL,
+                    LastError = NULL
                 WHERE SmsMessageId = @SmsMessageId
                   AND TenantId = @TenantId
                   AND SubmissionState = 1;
@@ -445,8 +438,6 @@ public sealed class SendSmsHandler(
                 (object?)sms.ProviderCode ?? DBNull.Value;
             update.Parameters.Add("@ProviderMessageId", SqlDbType.NVarChar, 300).Value =
                 (object?)result.ProviderMessageId ?? DBNull.Value;
-            update.Parameters.Add("@HasProviderId", SqlDbType.Bit).Value = hasProviderId;
-            update.Parameters.Add("@FirstCheckDelaySeconds", SqlDbType.Int).Value = firstCheckDelay;
             update.Parameters.Add("@Description", SqlDbType.NVarChar, 1000).Value = acceptedDescription;
             await update.ExecuteNonQueryAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
