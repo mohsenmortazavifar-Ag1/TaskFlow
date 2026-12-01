@@ -88,7 +88,7 @@ public sealed class TenantSmsLogSyncService(
 
                 foreach (var log in group)
                 {
-                    var status = MapTenantStatus(log.SubmissionState, log.DeliveryState, log.EventType);
+                    var status = MapTenantStatus(log.SubmissionState, log.EventType);
                     var errorMessage = IsErrorEvent(log.EventType) ? log.Description :
                         (log.SubmissionState == 4 || log.DeliveryState is 4 or 5 ? log.LastError : null);
                     var sentAt = log.AcceptedAt;
@@ -163,19 +163,16 @@ public sealed class TenantSmsLogSyncService(
         }
     }
 
-    private static string MapTenantStatus(byte submissionState, byte deliveryState, string eventType)
+    private static string MapTenantStatus(byte submissionState, string eventType)
     {
         if (submissionState == 4) return "Pending";
         if (submissionState == 3 || eventType is "ProviderRejected" or "InsufficientBalance" or "WalletReservationFailed" or "ReminderCancelled")
             return "Failed";
         if (submissionState != 2) return "Pending";
-        return deliveryState switch
-        {
-            2 => "Delivered",
-            3 => "Failed",
-            0 or 1 or 4 or 5 => "Sent",
-            _ => "Sent"
-        };
+
+        // A successful ParsGreen SendSms response is the final success signal.
+        // Do not infer customer handset delivery from CheckDelivery.
+        return "Sent";
     }
 
     private static bool IsErrorEvent(string eventType) => eventType is
