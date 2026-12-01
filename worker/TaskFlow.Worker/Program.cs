@@ -59,6 +59,8 @@ builder.Services.AddHostedService<SmsInsufficientBalanceRetryService>();
 builder.Services.AddHostedService<TenantReminderSchedulerService>();
 // Central SMS delivery events are mirrored to the owning tenant DB with durable retries.
 builder.Services.AddHostedService<TenantSmsLogSyncService>();
+// Tenant-owned manual retry requests are consumed without a central retry API or schema changes.
+builder.Services.AddHostedService<SmsManualRetryInboxService>();
 
 var host = builder.Build();
 await host.RunAsync();
