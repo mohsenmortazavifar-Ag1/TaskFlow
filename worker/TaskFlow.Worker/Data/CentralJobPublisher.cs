@@ -214,7 +214,7 @@ public sealed class CentralJobPublisher(SqlConnectionFactory centralConnections)
         {
             insertJob.Parameters.Add("@TenantId", SqlDbType.BigInt).Value = tenantId;
             insertJob.Parameters.Add("@Payload", SqlDbType.NVarChar, -1).Value = jobPayload;
-            insertJob.Parameters.Add("@IdempotencyKey", SqlDbType.NVarChar, 200).Value = $"send-sms-{newSmsMessageId}";
+            insertJob.Parameters.Add("@IdempotencyKey", SqlDbType.NVarChar, 200).Value = eventId;
             jobId = Convert.ToInt64(await insertJob.ExecuteScalarAsync(ct));
         }
 
