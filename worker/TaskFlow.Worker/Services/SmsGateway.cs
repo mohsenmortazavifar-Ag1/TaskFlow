@@ -115,7 +115,7 @@ public sealed class HttpSmsGateway(
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // Shutdown/cancellation after the request started is ambiguous. Leave the durable
-            // Sending state in place; it will be moved to NeedsReview, never resent.
+            // Sending state in place; the retry service applies the bounded retry policy.
             throw;
         }
         catch (SmsSubmissionOutcomeUnknownException)
