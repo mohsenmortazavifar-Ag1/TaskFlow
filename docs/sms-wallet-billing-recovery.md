@@ -9,6 +9,7 @@
 - The service creates a new `SendSms` Job and updates the message's JobId in one SQL transaction. The payload retains the original `smsMessageId`; the Job idempotency key is `sms-wallet-retry:{SmsMessageId}:{RetryNumber}`.
 - Requeue is capped at 10 attempts. A retry that still has insufficient credit is scheduled again. Provider-accepted, provider-rejected, or ambiguous submissions are not eligible for this low-balance retry flow.
 - Apply `database/013_sms_billing_recovery_and_audit.sql` after migration 012 before deploying this Worker version.
+- Before deploying the Worker version that passes the optional wallet transaction description, execute managerProject's `database/master-migrations/20261201_sms_wallet_ambiguous_capture.sql` against Repair_Master.
 
 ## Ambiguous provider submissions
 
