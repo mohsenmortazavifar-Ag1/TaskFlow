@@ -395,7 +395,9 @@ public sealed class SendSmsHandler(
         {
             await PersistSubmissionFailureAsync(connection, sms, 4, "SubmissionUnknown", ex.Message);
             if (activeReservationId.HasValue)
-                await MarkWalletStateAsync(connection, sms, 4, null, ex.Message, ex.Message, CancellationToken.None);
+                await MarkWalletStateAsync(connection, sms, 1, null, ex.Message,
+                    "Wallet reservation remains held while bounded submission retries are pending.",
+                    CancellationToken.None);
             logger.LogWarning(ex,
                 "SMS message {SmsMessageId} has an ambiguous provider outcome. A bounded automatic retry has been scheduled when eligible.",
                 sms.SmsMessageId);
