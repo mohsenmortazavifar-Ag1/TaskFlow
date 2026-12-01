@@ -1,5 +1,7 @@
 using System.Data;
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Options;
+using TaskFlow.Worker.Configuration;
 using TaskFlow.Worker.Data;
 
 namespace TaskFlow.Worker.Services;
@@ -11,12 +13,11 @@ namespace TaskFlow.Worker.Services;
 /// </summary>
 public sealed class SmsAmbiguousSubmissionRetryService(
     JobRepository jobs,
+    IOptions<SmsDeliveryOptions> deliveryOptions,
     ILogger<SmsAmbiguousSubmissionRetryService> logger) : BackgroundService
 {
     private const int MaxRetries = 3;
     private const int BatchSize = 50;
-    private static readonly int[] RetryDelaysSeconds = [120, 600, 1800];
-
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         logger.LogInformation("Ambiguous SMS submission retry service started.");
@@ -24,13 +25,46 @@ public sealed class SmsAmbiguousSubmissionRetryService(
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            try { await RequeueEligibleAsync(stoppingToken); }
+            try
+            {
+                await MarkStaleSubmissionsForRetryAsync(stoppingToken);
+                await RequeueEligibleAsync(stoppingToken);
+            }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception ex) { logger.LogError(ex, "Ambiguous SMS submission retry cycle failed."); }
 
             try { await timer.WaitForNextTickAsync(stoppingToken); }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
         }
+    }
+
+    private async Task MarkStaleSubmissionsForRetryAsync(CancellationToken ct)
+    {
+        await using var connection = await jobs.OpenConnectionAsync(ct);
+        await using var command = new SqlCommand("""
+            UPDATE dbo.SmsMessages
+            SET SubmissionState = 4,
+                DeliveryState = 5,
+                NextDeliveryCheckAt = NULL,
+                SubmissionRetryAfter = CASE
+                    WHEN ProviderMessageId IS NOT NULL THEN NULL
+                    WHEN SubmissionRetryCount = 0 THEN DATEADD(MINUTE, 2, SYSUTCDATETIME())
+                    WHEN SubmissionRetryCount = 1 THEN DATEADD(MINUTE, 10, SYSUTCDATETIME())
+                    WHEN SubmissionRetryCount = 2 THEN DATEADD(MINUTE, 30, SYSUTCDATETIME())
+                    ELSE NULL
+                END,
+                LastError = COALESCE(LastError,
+                    N'Worker did not persist the provider response after starting submission; bounded automatic retry is scheduled when eligible.')
+            WHERE SubmissionState = 1
+              AND SubmissionStartedAt < DATEADD(MINUTE, -@TimeoutMinutes, SYSUTCDATETIME());
+            """, connection);
+        command.Parameters.Add("@TimeoutMinutes", SqlDbType.Int).Value =
+            Math.Clamp(deliveryOptions.Value.SendingTimeoutMinutes, 1, 60);
+        var count = await command.ExecuteNonQueryAsync(ct);
+        if (count > 0)
+            logger.LogWarning(
+                "{Count} stale SMS submissions were moved to the ambiguous state for bounded retry.",
+                count);
     }
 
     private async Task RequeueEligibleAsync(CancellationToken ct)
