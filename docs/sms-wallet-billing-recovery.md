@@ -12,32 +12,24 @@
 
 ## Ambiguous provider submissions
 
-The approved operational policy captures the wallet reservation for every message with
-`SubmissionState=4` without requiring a provider-console lookup. The SMS submission state
-remains ambiguous (`Pending` in tenant history with an explicit "result unknown" event);
-capturing the wallet reservation is a billing decision and must never be represented as
-proof that the provider accepted or delivered the SMS. Automatic resend remains blocked.
-A user-initiated retry, after explicit warning/confirmation, creates a new SMS attempt and
-a separate wallet reservation.
+- Every message with `SubmissionState=4` is automatically captured by
+  `SmsWalletReconciliationService` under the approved billing policy. No provider-console
+  lookup or manual acceptance decision is required.
+- Capture finalizes the existing reservation in Repair_Master and records
+  `WalletCapturedAmbiguous` in central and tenant SMS history.
+- The tenant SMS status remains `Pending` and the UI labels it
+  "نتیجه ارسال نامشخص". Wallet capture is a billing decision only; it is not evidence
+  that the provider accepted or delivered the SMS.
+- The original `SubmissionState=4` is never reset and is never automatically resent.
+  A user-initiated retry requires explicit confirmation and creates a new SMS message,
+  Job, and independent wallet reservation.
+- If the wallet capture fails, the reservation remains `WalletState=4` and the Worker
+  retries reconciliation after five minutes. Idempotency in the master wallet procedure
+  makes recovery safe if the capture succeeded but the TaskFlow state update was interrupted.
 
-These internal API endpoints require the TaskFlow API key:
-
-- `GET /api/sms/reconciliation/needs-review?page=1&pageSize=50`
-- `POST /api/sms/reconciliation/{smsMessageId}`
-
-POST body example:
-
-```json
-{
-  "decision": "ConfirmAccepted",
-  "providerMessageId": "provider-request-id",
-  "evidence": "ParsGreen support confirmed request ID ... in ticket ..."
-}
-```
-
-Allowed decisions are `ConfirmAccepted` and `ConfirmRejected`. Evidence is mandatory. The endpoint accepts only a message whose submission and wallet states are both `NeedsReview` and whose reservation exists. It records an event in central `dbo.SmsLogs`; the existing wallet reconciliation service then captures or releases the held reservation. It never re-sends the message.
-
-The current API is an internal operational endpoint; it is not exposed as an unauthenticated web page. An operator console should call it from a system-admin authenticated managerProject backend, not directly from a browser with a TaskFlow API key.
+The `GET /api/sms/reconciliation/needs-review` endpoint remains an internal diagnostic
+view for reservations that have not yet been reconciled. It is not a provider lookup
+or a prerequisite for the normal billing flow.
 
 ## Actual provider cost
 
