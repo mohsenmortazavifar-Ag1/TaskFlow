@@ -5,8 +5,8 @@ using TaskFlow.Worker.Data;
 namespace TaskFlow.Worker.Services;
 
 /// <summary>
-/// Captures only provider-confirmed delivered messages and releases only definitively
-/// rejected or undelivered submissions. Ambiguous delivery remains reserved. Finalization procedures are idempotent.
+/// Captures credit after provider-confirmed successful submission and releases only
+/// definitively rejected submissions. Finalization procedures are idempotent.
 /// </summary>
 public sealed class SmsWalletReconciliationService(
     JobRepository jobs,
@@ -39,7 +39,7 @@ public sealed class SmsWalletReconciliationService(
             SELECT TOP (100) SmsMessageId, TenantId, WalletReservationId, SubmissionState, DeliveryState
             FROM dbo.SmsMessages
             WHERE WalletState IN (1,4)
-              AND (SubmissionState = 3 OR (SubmissionState = 2 AND DeliveryState IN (2,3)))
+              AND (SubmissionState = 3 OR SubmissionState = 2)
               AND WalletReservationId IS NOT NULL
               AND (WalletNextRetryAt IS NULL OR WalletNextRetryAt <= SYSUTCDATETIME())
             ORDER BY COALESCE(WalletReservedAt, CreatedAt), SmsMessageId;
@@ -54,7 +54,7 @@ public sealed class SmsWalletReconciliationService(
         foreach (var item in pending)
         {
             ct.ThrowIfCancellationRequested();
-            var capture = item.SubmissionState == 2 && item.DeliveryState == 2;
+            var capture = item.SubmissionState == 2;
             try
             {
                 var transactionId = await wallet.FinalizeAsync(item.ReservationId, capture, ct);
