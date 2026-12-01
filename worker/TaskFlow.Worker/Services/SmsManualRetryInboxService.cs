@@ -97,12 +97,13 @@ public sealed class SmsManualRetryInboxService(
                     """, tenantConnection);
                 updateTenant.Parameters.Add("@SmsLogId", SqlDbType.BigInt).Value = request.SmsLogId;
                 updateTenant.Parameters.Add("@RequestEvent", SqlDbType.NVarChar, 50).Value = RequestEvent;
+                var wasQueued = result is RequeueResult.Queued or RequeueResult.AlreadySubmitted;
                 updateTenant.Parameters.Add("@Status", SqlDbType.NVarChar, 30).Value =
-                    result == RequeueResult.Queued ? "Pending" : "Failed";
+                    wasQueued ? "Pending" : "Failed";
                 updateTenant.Parameters.Add("@EventType", SqlDbType.NVarChar, 50).Value =
-                    result == RequeueResult.Queued ? QueuedEvent : "ManualRetryRejected";
+                    wasQueued ? QueuedEvent : "ManualRetryRejected";
                 updateTenant.Parameters.Add("@ErrorMessage", SqlDbType.NVarChar, 2000).Value =
-                    result == RequeueResult.Queued ? DBNull.Value :
+                    wasQueued ? DBNull.Value :
                     "ارسال مجدد انجام نشد؛ وضعیت پیامک برای جلوگیری از ارسال تکراری قابل بازیابی نیست.";
                 await updateTenant.ExecuteNonQueryAsync(ct);
             }
@@ -116,7 +117,7 @@ public sealed class SmsManualRetryInboxService(
         }
     }
 
-    private enum RequeueResult { Queued, WaitingForCurrentAttempt, Rejected }
+    private enum RequeueResult { Queued, WaitingForCurrentAttempt, AlreadySubmitted, Rejected }
 
     private async Task<RequeueResult> RequeueCentralMessageAsync(
         TenantDatabase tenant, long tenantSmsLogId, long smsMessageId, CancellationToken ct)
@@ -172,10 +173,22 @@ public sealed class SmsManualRetryInboxService(
             }
 
             if (actualTenantId != tenant.TenantId || actualTenantDatabaseId != tenant.TenantDatabaseId ||
-                hasProviderMessageId || hasAcceptedAt || submissionState is 2 or 4 ||
-                submissionState is not (0 or 3) || walletState is 2 or 4 ||
-                jobStatus is not (0 or 1 or 2 or 3 or 4) ||
-                (jobStatus == 4 && jobAttemptCount == byte.MaxValue))
+                jobStatus is not (0 or 1 or 2 or 3 or 4))
+            {
+                await transaction.CommitAsync(ct);
+                return RequeueResult.Rejected;
+            }
+
+            // If the original attempt completed while this request was waiting, keep the
+            // row pending until its already-created central acceptance event is synchronized.
+            if (hasProviderMessageId || hasAcceptedAt || submissionState == 2)
+            {
+                await transaction.CommitAsync(ct);
+                return RequeueResult.AlreadySubmitted;
+            }
+
+            if (submissionState is not (0 or 3) || submissionState == 4 ||
+                walletState is 2 or 4 || (jobStatus == 4 && jobAttemptCount == byte.MaxValue))
             {
                 await transaction.CommitAsync(ct);
                 return RequeueResult.Rejected;
