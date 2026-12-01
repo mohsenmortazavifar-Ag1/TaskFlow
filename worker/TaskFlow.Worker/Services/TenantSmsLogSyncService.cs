@@ -172,7 +172,7 @@ public sealed class TenantSmsLogSyncService(
     private static string MapTenantStatus(byte submissionState, byte deliveryState, string eventType)
     {
         if (submissionState == 1) return "Sending";
-        if (submissionState == 4) return "Pending";
+        if (submissionState == 4) return "Unknown";
         if (submissionState == 3 || eventType is "ProviderRejected" or "InsufficientBalance" or "WalletReservationFailed" or "ReminderCancelled" or "JobFailed")
             return "Failed";
         if (submissionState != 2) return "Pending";
