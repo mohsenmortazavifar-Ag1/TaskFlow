@@ -22,7 +22,7 @@ public sealed class TenantSmsLogSyncService(
         string Description, int? ProviderStatus, byte SubmissionState, short SubmissionRetryCount,
         byte DeliveryState, byte WalletState, Guid? WalletReservationId, long? TenantChargeToman,
         byte BillingStatus, short BillingRetryCount, string? WalletLastError,
-        DateTime? AcceptedAt, DateTime? DeliveredAt, string? LastError, string? ProviderMessageId);
+        DateTime? AcceptedAt, DateTime? DeliveredAt, string? LastError);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -49,7 +49,7 @@ public sealed class TenantSmsLogSyncService(
                 l.Description, m.ProviderDeliveryStatus, m.SubmissionState, m.SubmissionRetryCount,
                 m.DeliveryState, m.WalletState, m.WalletReservationId, m.TenantChargeToman,
                 m.BillingStatus, m.BillingRetryCount, m.WalletLastError,
-                m.AcceptedAt, m.DeliveredAt, m.LastError, m.ProviderMessageId
+                m.AcceptedAt, m.DeliveredAt, m.LastError
             FROM dbo.SmsLogs l
             INNER JOIN dbo.SmsMessages m ON m.SmsMessageId = l.SmsMessageId
             WHERE l.TenantSyncedAt IS NULL
@@ -73,8 +73,7 @@ public sealed class TenantSmsLogSyncService(
                     reader.IsDBNull(19) ? null : reader.GetString(19),
                     reader.IsDBNull(20) ? null : reader.GetDateTime(20),
                     reader.IsDBNull(21) ? null : reader.GetDateTime(21),
-                    reader.IsDBNull(22) ? null : reader.GetString(22),
-                    reader.IsDBNull(23) ? null : reader.GetString(23)));
+                    reader.IsDBNull(22) ? null : reader.GetString(22)));
         }
 
         foreach (var group in pending.GroupBy(x => (x.TenantId, x.TenantDatabaseId)))
