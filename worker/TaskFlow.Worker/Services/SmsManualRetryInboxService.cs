@@ -174,7 +174,8 @@ public sealed class SmsManualRetryInboxService(
             if (actualTenantId != tenant.TenantId || actualTenantDatabaseId != tenant.TenantDatabaseId ||
                 hasProviderMessageId || hasAcceptedAt || submissionState is 2 or 4 ||
                 submissionState is not (0 or 3) || walletState is 2 or 4 ||
-                jobStatus is not (0 or 1 or 2 or 3 or 4))
+                jobStatus is not (0 or 1 or 2 or 3 or 4) ||
+                (jobStatus == 4 && jobAttemptCount == byte.MaxValue))
             {
                 await transaction.CommitAsync(ct);
                 return RequeueResult.Rejected;
@@ -230,7 +231,7 @@ public sealed class SmsManualRetryInboxService(
             await using (var resetJob = new SqlCommand("""
                 UPDATE dbo.Jobs
                 SET Status = 0,
-                    AttemptCount = CASE WHEN Status = 4 THEN 0 ELSE AttemptCount END,
+                    MaxAttempts = CASE WHEN Status = 4 THEN AttemptCount + 1 ELSE MaxAttempts END,
                     NextAttemptAt = NULL,
                     ScheduledAt = SYSUTCDATETIME(),
                     LockedBy = NULL,
