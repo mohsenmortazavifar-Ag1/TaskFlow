@@ -189,12 +189,6 @@ public sealed class SmsManualRetryInboxService(
                 return RequeueResult.WaitingForCurrentAttempt;
             }
 
-            if (jobStatus is 0 or 3)
-            {
-                await transaction.CommitAsync(ct);
-                return RequeueResult.Queued;
-            }
-
             await using (var resetMessage = new SqlCommand("""
                 UPDATE dbo.SmsMessages
                 SET Status = 0,
@@ -240,7 +234,7 @@ public sealed class SmsManualRetryInboxService(
                     LastError = NULL
                 WHERE JobId =
                     (SELECT JobId FROM dbo.SmsMessages WHERE SmsMessageId = @SmsMessageId AND TenantId = @TenantId)
-                  AND Status IN (2,4);
+                  AND Status IN (0,2,3,4);
                 IF @@ROWCOUNT <> 1
                     THROW 51091, 'SMS job could not be returned to the queue.', 1;
                 """, connection, transaction))
