@@ -40,6 +40,7 @@ public sealed class SmsInsufficientBalanceRetryService(
             WHERE BillingStatus = 3
               AND SubmissionState = 0
               AND WalletState = 0
+              AND WalletLastError = N'InsufficientBalance'
               AND TenantChargeToman > 0
               AND BillingRetryCount < @MaxRetries
               AND BillingRetryAfter <= SYSUTCDATETIME()
@@ -84,6 +85,7 @@ public sealed class SmsInsufficientBalanceRetryService(
                   AND BillingStatus = 3
                   AND SubmissionState = 0
                   AND WalletState = 0
+                  AND WalletLastError = N'InsufficientBalance'
                   AND TenantChargeToman > 0
                   AND BillingRetryCount < @MaxRetries
                   AND BillingRetryAfter <= SYSUTCDATETIME();
