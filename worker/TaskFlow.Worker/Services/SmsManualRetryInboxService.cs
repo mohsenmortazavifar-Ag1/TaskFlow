@@ -89,14 +89,15 @@ public sealed class SmsManualRetryInboxService(
                     SET Status = @Status,
                         EventType = @EventType,
                         ErrorMessage = @ErrorMessage,
-                        SentAt = NULL,
-                        ProviderMessageId = NULL
+                        SentAt = CASE WHEN @AlreadySubmitted = 1 THEN SentAt ELSE NULL END,
+                        ProviderMessageId = CASE WHEN @AlreadySubmitted = 1 THEN ProviderMessageId ELSE NULL END
                     WHERE SmsLogId = @SmsLogId
                       AND EventType = @RequestEvent
                       AND Status = N'RetryProcessing';
                     """, tenantConnection);
                 updateTenant.Parameters.Add("@SmsLogId", SqlDbType.BigInt).Value = request.SmsLogId;
                 updateTenant.Parameters.Add("@RequestEvent", SqlDbType.NVarChar, 50).Value = RequestEvent;
+                updateTenant.Parameters.Add("@AlreadySubmitted", SqlDbType.Bit).Value = result == RequeueResult.AlreadySubmitted;
                 var wasQueued = result is RequeueResult.Queued or RequeueResult.AlreadySubmitted;
                 updateTenant.Parameters.Add("@Status", SqlDbType.NVarChar, 30).Value =
                     wasQueued ? "Pending" : "Failed";
@@ -128,7 +129,6 @@ public sealed class SmsManualRetryInboxService(
         {
             byte submissionState;
             byte walletState;
-            byte billingStatus;
             byte jobStatus;
             byte jobAttemptCount;
             byte jobMaxAttempts;
@@ -139,7 +139,7 @@ public sealed class SmsManualRetryInboxService(
 
             await using (var read = new SqlCommand("""
                 SELECT m.TenantId, m.TenantDatabaseId, m.SubmissionState, m.WalletState,
-                       m.BillingStatus, m.ProviderMessageId, m.AcceptedAt,
+                       m.ProviderMessageId, m.AcceptedAt,
                        j.Status, j.AttemptCount, j.MaxAttempts
                 FROM dbo.SmsMessages m WITH (UPDLOCK, HOLDLOCK)
                 INNER JOIN dbo.Jobs j WITH (UPDLOCK, HOLDLOCK) ON j.JobId = m.JobId
@@ -163,13 +163,12 @@ public sealed class SmsManualRetryInboxService(
                 actualTenantDatabaseId = reader.GetInt64(1);
                 submissionState = reader.GetByte(2);
                 walletState = reader.GetByte(3);
-                billingStatus = reader.GetByte(4);
-                hasProviderMessageId = !reader.IsDBNull(5) &&
-                    !string.IsNullOrWhiteSpace(reader.GetString(5));
-                hasAcceptedAt = !reader.IsDBNull(6);
-                jobStatus = reader.GetByte(7);
-                jobAttemptCount = reader.GetByte(8);
-                jobMaxAttempts = reader.GetByte(9);
+                hasProviderMessageId = !reader.IsDBNull(4) &&
+                    !string.IsNullOrWhiteSpace(reader.GetString(4));
+                hasAcceptedAt = !reader.IsDBNull(5);
+                jobStatus = reader.GetByte(6);
+                jobAttemptCount = reader.GetByte(7);
+                jobMaxAttempts = reader.GetByte(8);
             }
 
             if (actualTenantId != tenant.TenantId || actualTenantDatabaseId != tenant.TenantDatabaseId ||
