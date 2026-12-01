@@ -198,7 +198,7 @@ public sealed class TenantSmsLogSyncService(
     {
         if (submissionState == 1) return "Sending";
         if (submissionState == 4) return "Pending";
-        if (submissionState == 3 || eventType is "ProviderRejected" or "InsufficientBalance" or "ReminderCancelled" or "JobFailed")
+        if (submissionState == 3 || eventType is "ProviderRejected" or "InsufficientBalance" or "WalletReservationFailed" or "ReminderCancelled" or "JobFailed")
             return "Failed";
         if (submissionState != 2) return "Pending";
         return deliveryState switch
@@ -213,7 +213,7 @@ public sealed class TenantSmsLogSyncService(
     private static bool IsErrorEvent(string eventType) => eventType is
         "ProviderRejected" or "SubmissionUnknown" or "Undelivered" or
         "DeliveryUnknown" or "DeliveryUnconfirmed" or "DeliveryCheckUnconfirmed" or
-        "ReminderCancelled" or "InsufficientBalance" or "WalletReleased" or "WalletNeedsReview" or "JobFailed" or
+        "ReminderCancelled" or "InsufficientBalance" or "WalletReservationFailed" or "WalletReleased" or "WalletNeedsReview" or "JobFailed" or
         "ManualSubmissionConfirmedRejected";
 
     private async Task DeferTenantLogsAsync(long tenantDatabaseId, int delayMinutes, string error, CancellationToken ct)
