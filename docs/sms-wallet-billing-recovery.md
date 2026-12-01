@@ -38,9 +38,17 @@ Allowed decisions are `ConfirmAccepted` and `ConfirmRejected`. Evidence is manda
 
 The current API is an internal operational endpoint; it is not exposed as an unauthenticated web page. An operator console should call it from a system-admin authenticated managerProject backend, not directly from a browser with a TaskFlow API key.
 
+## Successful SMS submission
+
+- A send is successful only when the ParsGreen SendSms response has both `R_Success=true` and `SuccessCount=1`.
+- On that response, TaskFlow persists `SubmissionState=2`, records the optional provider request ID when present, and captures the SMS wallet reservation.
+- `ProviderMessageId` is optional for success. It is not used to determine whether the send succeeded.
+- `CheckDeliveryAsync`, the delivery polling service, and CheckDelivery configuration are removed. A successful provider submission is displayed to the tenant as `Sent`; the application does not claim that the message reached the recipient's handset.
+- Apply `database/015_sms_submission_success_status.sql` after migration 014. It also emits synchronization events so existing accepted SMS rows in tenant history are changed to `Sent`.
+
 ## Actual provider cost
 
-ParsGreen's current SendSms and CheckDelivery integration does not provide a verified per-message charge in the response. Do not derive actual provider cost from tenant tariffs, message segments, or account credit balance.
+ParsGreen's SendSms integration does not provide a verified per-message charge in the response. Do not derive actual provider cost from tenant tariffs, message segments, or account credit balance.
 
 After reconciling an official provider statement/invoice, an authorized internal process may call:
 
