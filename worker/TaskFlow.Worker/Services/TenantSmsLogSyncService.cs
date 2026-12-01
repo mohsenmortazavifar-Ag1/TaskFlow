@@ -104,7 +104,8 @@ public sealed class TenantSmsLogSyncService(
                 {
                     var status = MapTenantStatus(log.SubmissionState, log.SubmissionRetryCount, log.EventType, log.JobStatus);
                     var retryEligible = CanManuallyRetry(log);
-                    var errorMessage = IsErrorEvent(log.EventType) ? log.Description :
+                    var errorMessage = log.SubmissionState == 2 ? null :
+                        IsErrorEvent(log.EventType) ? log.Description :
                         (log.SubmissionState == 4 || log.DeliveryState is 4 or 5 ? log.LastError : null);
                     var sentAt = log.AcceptedAt;
 
@@ -188,15 +189,13 @@ public sealed class TenantSmsLogSyncService(
 
     private static string MapTenantStatus(byte submissionState, short submissionRetryCount, string eventType, byte? jobStatus)
     {
+        // The current accepted state always wins over older failed-job or rejection events.
+        if (submissionState == 2) return "Sent";
         if (submissionState == 4) return submissionRetryCount >= 3 ? "Failed" : "Pending";
         if (submissionState == 3 || jobStatus == 4 ||
             eventType is "ProviderRejected" or "InsufficientBalance" or "WalletReservationFailed" or "ReminderCancelled" or "WorkerJobFailed")
             return "Failed";
-        if (submissionState != 2) return "Pending";
-
-        // A successful ParsGreen SendSms response is the final success signal.
-        // Do not infer customer handset delivery from CheckDelivery.
-        return "Sent";
+        return "Pending";
     }
 
     private static bool CanManuallyRetry(PendingLog log)
