@@ -14,27 +14,18 @@ These checks are read-only unless explicitly stated. They describe the expected 
 - A manual retry, if offered by the product, creates a new logical `SmsMessage`, a new `SendSms` Job, and a new wallet reservation. It must not reuse the original SMS message ID or reservation.
 - Tenant history may retain the legacy `Status=Pending` storage value for compatibility, but `EventType=WalletCapturedAmbiguous` must be rendered as «نتیجه ارسال نامشخص», not «در انتظار ارسال». `SentAt` and `ProviderMessageId` stay null.
 
-## Explicit manual retry API
+## Tenant-outbox manual retry flow
 
-Internal caller (for example, the authenticated Repair server) may call `POST /api/sms/manual-retry` with the TaskFlow API key. The endpoint does not reset or reuse the original SMS row.
+Manual retry is initiated only by Repair and persisted in the owning tenant database. Repair does not call a TaskFlow HTTP endpoint and never receives or stores the TaskFlow API key.
 
-Request:
+1. An authenticated Repair operator requests a retry. For an ambiguous source event, Repair requires an explicit confirmation that the original may still be delivered and a duplicate SMS may be received.
+2. Repair writes a `ManualSmsRetryRequested` event to `notification.OutboxMessages` in the tenant database. The payload contains only the source TaskFlow SMS ID and the explicit confirmation flag; the original message content is not trusted from the browser.
+3. TaskFlow Worker claims the tenant outbox row using the existing tenant lock and outbox lease. It validates the source message against the central TaskFlow record, verifies the owning TenantDatabaseId, checks that the original wallet state is finalized, and enforces the ambiguous confirmation.
+4. In one central SQL transaction, Worker creates a new logical SmsMessage, a new SendSms Job, and a ManualRetryQueued audit event. The outbox EventId is the central Job idempotency key, so a Worker restart after central commit cannot create a second retry.
+5. The existing SendSmsHandler calculates a fresh price snapshot, reserves wallet credit, and performs the provider submission. The original SMS row and its financial reservation are never reset or reused.
+6. TenantSmsLogSyncService mirrors the new SMS and the source retry-queued audit event back to the tenant history.
 
-```json
-{
-  "sourceSmsMessageId": 87,
-  "requestKey": "repair-action-unique-guid",
-  "confirmAmbiguous": true
-}
-```
-
-- `requestKey` must be unique for one explicit user action and must be reused if that HTTP request is retried.
-- For `SubmissionState=4`, `confirmAmbiguous=true` is mandatory because the original may still be delivered.
-- Provider-rejected messages and provider-confirmed undelivered messages can be retried without the ambiguity acknowledgement.
-- The source wallet must be finalized (`WalletState IN (2,3,5)`) and its TenantDatabaseId must exist.
-- The endpoint creates a new SmsMessage, a new SendSms Job, and a new idempotency key in one SQL transaction. New pricing and wallet reservation are calculated by the Worker at dispatch time.
-- Repeating the same request key returns the already-created logical SMS rather than creating another one.
-- This is an internal API protected by `TASKFLOW_API_KEY`; do not expose the TaskFlow API key to a browser or mobile client. The Repair backend must authenticate the user and obtain their explicit confirmation before calling it.
+The source message is eligible only when it is provider-rejected, provider-confirmed undelivered, or ambiguous with explicit operator confirmation. Its wallet must already be finalized (`WalletState IN (2,3,5)`). A source message in ambiguous state remains ambiguous; it is never reported as accepted or delivered merely because its wallet reservation was captured.
 
 ## Verification queries
 
