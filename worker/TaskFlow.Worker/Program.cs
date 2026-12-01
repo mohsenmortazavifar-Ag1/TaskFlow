@@ -43,6 +43,8 @@ builder.Services.AddHostedService<QueuePollingWorker>();
 builder.Services.AddHostedService<ExpiredJobRecoveryService>();
 builder.Services.AddHostedService<SmsDeliveryPollingService>();
 builder.Services.AddHostedService<SmsWalletReconciliationService>();
+// Retry ambiguous provider submissions at most three additional times.
+builder.Services.AddHostedService<SmsAmbiguousSubmissionRetryService>();
 
 // Tenant Outbox Dispatcher, Reminder Scheduler and queue consumers share this Worker process.
 builder.Services.AddSingleton<ITenantSecretDecryptor, TenantSecretDecryptor>();
