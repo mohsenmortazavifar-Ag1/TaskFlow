@@ -41,7 +41,6 @@ builder.Services.AddSingleton<WorkerHeartbeatService>();
 builder.Services.AddHostedService<WorkerHeartbeatService>(sp => sp.GetRequiredService<WorkerHeartbeatService>());
 builder.Services.AddHostedService<QueuePollingWorker>();
 builder.Services.AddHostedService<ExpiredJobRecoveryService>();
-builder.Services.AddHostedService<SmsDeliveryPollingService>();
 builder.Services.AddHostedService<SmsWalletReconciliationService>();
 // Retry ambiguous provider submissions at most three additional times.
 builder.Services.AddHostedService<SmsAmbiguousSubmissionRetryService>();
