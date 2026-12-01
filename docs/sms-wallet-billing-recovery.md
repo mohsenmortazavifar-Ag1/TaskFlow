@@ -12,6 +12,13 @@
 
 ## Ambiguous provider submissions
 
+- An unknown submission with no `ProviderMessageId` is retried automatically up to **three additional times**. The delays are 2 minutes, 10 minutes, and 30 minutes after each ambiguous result.
+- The retry service claims each due message under SQL row locks and creates its next `SendSms` job in the same transaction that increments `SubmissionRetryCount`; two Worker instances cannot enqueue the same retry.
+- The wallet reservation remains held during all retries. It is captured only after provider acceptance is persisted, and released only after a definitive provider rejection.
+- After the third additional attempt is also ambiguous, no further retry is queued. The message appears in the manager-review queue and its wallet reservation remains held pending a manual decision.
+- This policy intentionally accepts the risk of duplicate SMS because ParsGreen does not provide a documented idempotency guarantee.
+- Apply `database/014_sms_ambiguous_submission_retries.sql` after migration 013 before deploying this Worker version.
+
 These internal API endpoints require the TaskFlow API key:
 
 - `GET /api/sms/reconciliation/needs-review?page=1&pageSize=50`
