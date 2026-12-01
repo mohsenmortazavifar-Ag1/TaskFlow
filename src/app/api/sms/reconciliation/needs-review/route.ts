@@ -17,10 +17,12 @@ export async function GET(request: Request) {
       .input("size", sql.Int, pageSize)
       .query(`
         SELECT SmsMessageId, TenantId, Mobile, Message, ProviderCode, ProviderMessageId,
-               SubmissionState, DeliveryState, WalletState, TenantChargeToman, WalletLastError,
+               SubmissionState, SubmissionRetryCount, SubmissionRetryAfter,
+               DeliveryState, WalletState, TenantChargeToman, WalletLastError,
                SubmissionStartedAt, CreatedAt
         FROM dbo.SmsMessages
-        WHERE WalletState = 4
+        WHERE (SubmissionState = 4 AND SubmissionRetryCount >= 3)
+           OR WalletState = 4
            OR (WalletState = 1 AND (SubmissionState = 4 OR (SubmissionState = 2 AND DeliveryState IN (4,5))))
         ORDER BY SubmissionStartedAt, SmsMessageId
         OFFSET @offset ROWS FETCH NEXT @size ROWS ONLY;
