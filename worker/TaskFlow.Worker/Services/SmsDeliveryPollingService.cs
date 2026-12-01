@@ -66,8 +66,15 @@ public sealed class SmsDeliveryPollingService(
             SET SubmissionState = 4,
                 DeliveryState = 5,
                 NextDeliveryCheckAt = NULL,
+                SubmissionRetryAfter = CASE
+                    WHEN ProviderMessageId IS NOT NULL THEN NULL
+                    WHEN SubmissionRetryCount = 0 THEN DATEADD(MINUTE, 2, SYSUTCDATETIME())
+                    WHEN SubmissionRetryCount = 1 THEN DATEADD(MINUTE, 10, SYSUTCDATETIME())
+                    WHEN SubmissionRetryCount = 2 THEN DATEADD(MINUTE, 30, SYSUTCDATETIME())
+                    ELSE NULL
+                END,
                 LastError = COALESCE(LastError,
-                    N'Worker did not persist the provider response after starting submission; manual reconciliation is required.')
+                    N'Worker did not persist the provider response after starting submission; bounded automatic retry is scheduled when eligible.')
             WHERE SubmissionState = 1
               AND SubmissionStartedAt < DATEADD(MINUTE, -@TimeoutMinutes, SYSUTCDATETIME());
             """, connection);
@@ -75,7 +82,7 @@ public sealed class SmsDeliveryPollingService(
             Math.Clamp(options.Value.SendingTimeoutMinutes, 1, 60);
         var count = await command.ExecuteNonQueryAsync(ct);
         if (count > 0)
-            logger.LogError("{Count} SMS submissions were moved to NeedsReview; automatic resend is blocked.", count);
+            logger.LogWarning("{Count} stale SMS submissions were moved to the ambiguous state and scheduled for bounded retry when eligible.", count);
     }
 
     private async Task FinalizeExpiredSecondChecksAsync(CancellationToken ct)
