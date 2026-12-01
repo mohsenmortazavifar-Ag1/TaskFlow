@@ -14,6 +14,28 @@ These checks are read-only unless explicitly stated. They describe the expected 
 - A manual retry, if offered by the product, creates a new logical `SmsMessage`, a new `SendSms` Job, and a new wallet reservation. It must not reuse the original SMS message ID or reservation.
 - Tenant history may retain the legacy `Status=Pending` storage value for compatibility, but `EventType=WalletCapturedAmbiguous` must be rendered as «نتیجه ارسال نامشخص», not «در انتظار ارسال». `SentAt` and `ProviderMessageId` stay null.
 
+## Explicit manual retry API
+
+Internal caller (for example, the authenticated Repair server) may call `POST /api/sms/manual-retry` with the TaskFlow API key. The endpoint does not reset or reuse the original SMS row.
+
+Request:
+
+```json
+{
+  "sourceSmsMessageId": 87,
+  "requestKey": "repair-action-unique-guid",
+  "confirmAmbiguous": true
+}
+```
+
+- `requestKey` must be unique for one explicit user action and must be reused if that HTTP request is retried.
+- For `SubmissionState=4`, `confirmAmbiguous=true` is mandatory because the original may still be delivered.
+- Provider-rejected messages and provider-confirmed undelivered messages can be retried without the ambiguity acknowledgement.
+- The source wallet must be finalized (`WalletState IN (2,3,5)`) and its TenantDatabaseId must exist.
+- The endpoint creates a new SmsMessage, a new SendSms Job, and a new idempotency key in one SQL transaction. New pricing and wallet reservation are calculated by the Worker at dispatch time.
+- Repeating the same request key returns the already-created logical SMS rather than creating another one.
+- This is an internal API protected by `TASKFLOW_API_KEY`; do not expose the TaskFlow API key to a browser or mobile client. The Repair backend must authenticate the user and obtain their explicit confirmation before calling it.
+
 ## Verification queries
 
 Run in the TaskFlow database. Replace the ID when testing another message.
