@@ -34,6 +34,14 @@ public sealed class CentralJobPublisher(SqlConnectionFactory centralConnections)
                 }
             }
 
+            if (string.Equals(message.EventType, "ManualSmsRetryRequested", StringComparison.OrdinalIgnoreCase))
+            {
+                await PublishManualSmsRetryAsync(connection, transaction, tenantId, tenantDatabaseId,
+                    message, idempotencyKey, ct);
+                await transaction.CommitAsync(ct);
+                return;
+            }
+
             var jobPayload = message.Payload;
             long? smsMessageId = null;
             if (string.Equals(message.JobType, "SendSms", StringComparison.OrdinalIgnoreCase))
@@ -100,5 +108,121 @@ public sealed class CentralJobPublisher(SqlConnectionFactory centralConnections)
             try { await transaction.RollbackAsync(CancellationToken.None); } catch { }
             throw;
         }
+    }
+
+    private static async Task PublishManualSmsRetryAsync(
+        SqlConnection connection,
+        SqlTransaction transaction,
+        long tenantId,
+        long tenantDatabaseId,
+        OutboxMessage message,
+        string eventId,
+        CancellationToken ct)
+    {
+        using var payload = JsonDocument.Parse(message.Payload);
+        var root = payload.RootElement;
+        if (!root.TryGetProperty("sourceSmsMessageId", out var sourceNode) ||
+            !sourceNode.TryGetInt64(out var sourceSmsMessageId) || sourceSmsMessageId <= 0)
+            throw new InvalidOperationException("Manual SMS retry payload requires a positive sourceSmsMessageId.");
+
+        var confirmAmbiguous = root.TryGetProperty("confirmAmbiguous", out var confirmNode) &&
+            confirmNode.ValueKind == JsonValueKind.True;
+
+        string mobile;
+        string text;
+        string? providerCode;
+        byte submissionState;
+        byte deliveryState;
+        byte walletState;
+        long sourceTenantDatabaseId;
+
+        await using (var source = new SqlCommand("""
+            SELECT Mobile, Message, ProviderCode, SubmissionState, DeliveryState,
+                   WalletState, TenantDatabaseId
+            FROM dbo.SmsMessages WITH (UPDLOCK, HOLDLOCK)
+            WHERE SmsMessageId = @SmsMessageId AND TenantId = @TenantId;
+            """, connection, transaction))
+        {
+            source.Parameters.Add("@SmsMessageId", SqlDbType.BigInt).Value = sourceSmsMessageId;
+            source.Parameters.Add("@TenantId", SqlDbType.BigInt).Value = tenantId;
+            await using var reader = await source.ExecuteReaderAsync(ct);
+            if (!await reader.ReadAsync(ct))
+                throw new InvalidOperationException($"Source SMS {sourceSmsMessageId} was not found for tenant {tenantId}.");
+
+            mobile = reader.GetString(0);
+            text = reader.GetString(1);
+            providerCode = reader.IsDBNull(2) ? null : reader.GetString(2);
+            submissionState = reader.GetByte(3);
+            deliveryState = reader.GetByte(4);
+            walletState = reader.GetByte(5);
+            sourceTenantDatabaseId = reader.IsDBNull(6) ? 0 : reader.GetInt64(6);
+        }
+
+        if (sourceTenantDatabaseId != tenantDatabaseId)
+            throw new InvalidOperationException("Source SMS belongs to a different tenant database.");
+
+        var ambiguous = submissionState == 4;
+        var providerRejected = submissionState == 3;
+        var confirmedUndelivered = submissionState == 2 && deliveryState == 3;
+        if (ambiguous && !confirmAmbiguous)
+            throw new InvalidOperationException("Ambiguous SMS retry requires explicit confirmation.");
+        if ((!ambiguous && !providerRejected && !confirmedUndelivered) || walletState is not (2 or 3 or 5))
+            throw new InvalidOperationException("Source SMS is not eligible for manual retry or wallet finalization is incomplete.");
+
+        var newSmsIdempotencyKey = $"manual-retry:{sourceSmsMessageId}:{eventId}";
+        long newSmsMessageId;
+        await using (var insertSms = new SqlCommand("""
+            INSERT dbo.SmsMessages
+                (TenantId, TenantDatabaseId, Mobile, Message, ProviderCode, Status, IdempotencyKey)
+            OUTPUT INSERTED.SmsMessageId
+            VALUES
+                (@TenantId, @TenantDatabaseId, @Mobile, @Message, @ProviderCode, 0, @IdempotencyKey);
+            """, connection, transaction))
+        {
+            insertSms.Parameters.Add("@TenantId", SqlDbType.BigInt).Value = tenantId;
+            insertSms.Parameters.Add("@TenantDatabaseId", SqlDbType.BigInt).Value = tenantDatabaseId;
+            insertSms.Parameters.Add("@Mobile", SqlDbType.NVarChar, 20).Value = mobile;
+            insertSms.Parameters.Add("@Message", SqlDbType.NVarChar, 2000).Value = text;
+            insertSms.Parameters.Add("@ProviderCode", SqlDbType.NVarChar, 50).Value = (object?)providerCode ?? DBNull.Value;
+            insertSms.Parameters.Add("@IdempotencyKey", SqlDbType.NVarChar, 200).Value = newSmsIdempotencyKey;
+            newSmsMessageId = Convert.ToInt64(await insertSms.ExecuteScalarAsync(ct));
+        }
+
+        var jobPayload = JsonSerializer.Serialize(new { smsMessageId = newSmsMessageId, tenantDatabaseId });
+        long jobId;
+        await using (var insertJob = new SqlCommand("""
+            INSERT dbo.Jobs
+                (TenantId, QueueName, JobType, Payload, Priority, ScheduledAt, IdempotencyKey)
+            OUTPUT INSERTED.JobId
+            VALUES
+                (@TenantId, N'sms', N'SendSms', @Payload, 10, SYSUTCDATETIME(), @IdempotencyKey);
+            """, connection, transaction))
+        {
+            insertJob.Parameters.Add("@TenantId", SqlDbType.BigInt).Value = tenantId;
+            insertJob.Parameters.Add("@Payload", SqlDbType.NVarChar, -1).Value = jobPayload;
+            insertJob.Parameters.Add("@IdempotencyKey", SqlDbType.NVarChar, 200).Value = $"send-sms-{newSmsMessageId}";
+            jobId = Convert.ToInt64(await insertJob.ExecuteScalarAsync(ct));
+        }
+
+        await using (var link = new SqlCommand(
+            "UPDATE dbo.SmsMessages SET JobId = @JobId WHERE SmsMessageId = @SmsMessageId;",
+            connection, transaction))
+        {
+            link.Parameters.Add("@JobId", SqlDbType.BigInt).Value = jobId;
+            link.Parameters.Add("@SmsMessageId", SqlDbType.BigInt).Value = newSmsMessageId;
+            await link.ExecuteNonQueryAsync(ct);
+        }
+
+        var description = ambiguous
+            ? $"Manual retry of ambiguous source SMS {sourceSmsMessageId}; operator explicitly acknowledged possible duplicate delivery."
+            : $"Manual retry created from source SMS {sourceSmsMessageId}.";
+        await using var log = new SqlCommand("""
+            INSERT dbo.SmsLogs(SmsMessageId, ProviderCode, EventType, Description)
+            VALUES(@SmsMessageId, @ProviderCode, N'ManualRetryQueued', @Description);
+            """, connection, transaction);
+        log.Parameters.Add("@SmsMessageId", SqlDbType.BigInt).Value = newSmsMessageId;
+        log.Parameters.Add("@ProviderCode", SqlDbType.NVarChar, 100).Value = (object?)providerCode ?? DBNull.Value;
+        log.Parameters.Add("@Description", SqlDbType.NVarChar, 1000).Value = description;
+        await log.ExecuteNonQueryAsync(ct);
     }
 }
