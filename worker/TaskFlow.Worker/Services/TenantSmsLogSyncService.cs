@@ -224,7 +224,7 @@ public sealed class TenantSmsLogSyncService(
         // Other worker failures become retryable only after the central job reaches Dead/Failed.
         var genericJobExhausted = log.SubmissionState == 0 &&
             log.JobStatus == 4 &&
-            log.WalletState is 0 or 1 or 3 &&
+            log.WalletState is 0 or 1 or 3 or 5 &&
             (log.WalletState != 1 || log.WalletReservationId.HasValue);
 
         return insufficientCreditExhausted || genericJobExhausted;
@@ -256,7 +256,7 @@ public sealed class TenantSmsLogSyncService(
                   AND m.SubmissionState = 0
                   AND m.ProviderMessageId IS NULL
                   AND m.AcceptedAt IS NULL
-                  AND m.WalletState IN (0, 1, 3)
+                  AND m.WalletState IN (0, 1, 3, 5)
                   AND (m.WalletState <> 1 OR m.WalletReservationId IS NOT NULL)
                   AND NOT EXISTS
                   (
