@@ -35,7 +35,7 @@ public sealed class HttpSmsGateway(
     IOptions<SmsGatewayOptions> options) : ISmsGateway
 {
     private sealed record ParsGreenSendResponse(
-        bool R_Success,
+        bool? R_Success,
         int R_Code,
         int SuccessCount,
         List<ParsGreenSendItem>? DataList,
@@ -143,7 +143,11 @@ public sealed class HttpSmsGateway(
             throw new SmsSubmissionOutcomeUnknownException(
                 "ParsGreen returned an empty SendSms response; provider acceptance is unknown.");
 
-        if (!result.R_Success)
+        if (result.R_Success is null)
+            throw new SmsSubmissionOutcomeUnknownException(
+                "ParsGreen response did not contain R_Success; provider acceptance is unknown.");
+
+        if (result.R_Success == false)
         {
             var providerError = !string.IsNullOrWhiteSpace(result.R_Error)
                 ? result.R_Error
