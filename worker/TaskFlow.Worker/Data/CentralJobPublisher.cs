@@ -1,4 +1,5 @@
 using System.Data;
+using System.Globalization;
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
 using TaskFlow.Worker.Models;
@@ -110,6 +111,12 @@ public sealed class CentralJobPublisher(SqlConnectionFactory centralConnections)
         }
     }
 
+    private static bool AssignInvalidSourceId(out long value)
+    {
+        value = 0;
+        return false;
+    }
+
     private static async Task PublishManualSmsRetryAsync(
         SqlConnection connection,
         SqlTransaction transaction,
@@ -121,9 +128,19 @@ public sealed class CentralJobPublisher(SqlConnectionFactory centralConnections)
     {
         using var payload = JsonDocument.Parse(message.Payload);
         var root = payload.RootElement;
-        if (!root.TryGetProperty("sourceSmsMessageId", out var sourceNode) ||
-            !sourceNode.TryGetInt64(out var sourceSmsMessageId) || sourceSmsMessageId <= 0)
+        if (!root.TryGetProperty("sourceSmsMessageId", out var sourceNode))
             throw new InvalidOperationException("Manual SMS retry payload requires a positive sourceSmsMessageId.");
+
+        long sourceSmsMessageId;
+        var validSourceId = sourceNode.ValueKind switch
+        {
+            JsonValueKind.String => long.TryParse(sourceNode.GetString(), NumberStyles.None,
+                CultureInfo.InvariantCulture, out sourceSmsMessageId),
+            JsonValueKind.Number => sourceNode.TryGetInt64(out sourceSmsMessageId),
+            _ => AssignInvalidSourceId(out sourceSmsMessageId)
+        };
+        if (!validSourceId || sourceSmsMessageId <= 0)
+            throw new InvalidOperationException("Manual SMS retry payload requires a positive Int64 sourceSmsMessageId.");
 
         var confirmAmbiguous = root.TryGetProperty("confirmAmbiguous", out var confirmNode) &&
             confirmNode.ValueKind == JsonValueKind.True;
