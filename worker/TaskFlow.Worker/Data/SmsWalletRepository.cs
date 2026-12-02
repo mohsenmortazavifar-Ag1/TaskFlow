@@ -148,11 +148,9 @@ public sealed class SmsWalletRepository(IOptions<TenantRegistryOptions> options)
         };
         var action = capture ? "Capture" : "Release";
         command.Parameters.Add("@ReservationId", SqlDbType.UniqueIdentifier).Value = reservationId;
-        command.Parameters.Add("@Action", SqlDbType.NVarChar, 10).Value = action;
-        command.Parameters.Add("@IdempotencyKey", SqlDbType.NVarChar, 200).Value =
+        command.Parameters.Add("@Action", SqlDbType.NVarChar, 20).Value = action;
+        command.Parameters.Add("@IdempotencyKey", SqlDbType.NVarChar, 400).Value =
             $"sms-{action.ToLowerInvariant()}:{reservationId:N}";
-        command.Parameters.Add("@Description", SqlDbType.NVarChar, 500).Value =
-            (object?)description ?? DBNull.Value;
 
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct) || !reader.GetBoolean(0) || reader.IsDBNull(1))
