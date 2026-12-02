@@ -1,6 +1,5 @@
 using System.Data;
 using Microsoft.Data.SqlClient;
-using TaskFlow.Worker.Configuration;
 using TaskFlow.Worker.Data;
 
 namespace TaskFlow.Worker.Services;
@@ -19,8 +18,7 @@ public sealed class TenantSmsLogSyncService(
 {
     private sealed record PendingLog(long SmsLogId, long SmsMessageId, long TenantId, long TenantDatabaseId,
         string Mobile, string Message, string EventType, string? ProviderCode, string? ProviderMessageId,
-        string Description, int? ProviderStatus, byte SubmissionState, byte DeliveryState,
-        DateTime? AcceptedAt, DateTime? DeliveredAt, string? LastError);
+        string Description, byte SubmissionState, DateTime? AcceptedAt, string? LastError);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -44,8 +42,7 @@ public sealed class TenantSmsLogSyncService(
             SELECT TOP (250)
                 l.SmsLogId, m.SmsMessageId, m.TenantId, m.TenantDatabaseId,
                 m.Mobile, m.Message, l.EventType, l.ProviderCode, m.ProviderMessageId,
-                l.Description, m.ProviderDeliveryStatus, m.SubmissionState, m.DeliveryState,
-                m.AcceptedAt, m.DeliveredAt, m.LastError
+                l.Description, m.SubmissionState, m.AcceptedAt, m.LastError
             FROM dbo.SmsLogs l
             INNER JOIN dbo.SmsMessages m ON m.SmsMessageId = l.SmsMessageId
             WHERE l.TenantSyncedAt IS NULL
@@ -61,11 +58,9 @@ public sealed class TenantSmsLogSyncService(
                     reader.IsDBNull(7) ? null : reader.GetString(7),
                     reader.IsDBNull(8) ? null : reader.GetString(8),
                     reader.IsDBNull(9) ? "" : reader.GetString(9),
-                    reader.IsDBNull(10) ? null : reader.GetInt32(10),
-                    reader.GetByte(11), reader.GetByte(12),
-                    reader.IsDBNull(13) ? null : reader.GetDateTime(13),
-                    reader.IsDBNull(14) ? null : reader.GetDateTime(14),
-                    reader.IsDBNull(15) ? null : reader.GetString(15)));
+                    reader.GetByte(10),
+                    reader.IsDBNull(11) ? null : reader.GetDateTime(11),
+                    reader.IsDBNull(12) ? null : reader.GetString(12)));
         }
 
         foreach (var group in pending.GroupBy(x => (x.TenantId, x.TenantDatabaseId)))
@@ -88,9 +83,9 @@ public sealed class TenantSmsLogSyncService(
 
                 foreach (var log in group)
                 {
-                    var status = MapTenantStatus(log.SubmissionState, log.DeliveryState, log.EventType);
+                    var status = MapTenantStatus(log.SubmissionState, log.EventType);
                     var errorMessage = IsErrorEvent(log.EventType) ? log.Description :
-                        (log.SubmissionState == 4 || log.DeliveryState is 4 or 5 ? log.LastError : null);
+                        (log.SubmissionState == 4 ? log.LastError : null);
                     var sentAt = log.AcceptedAt;
 
                     await using (var upsert = new SqlCommand("""
@@ -131,7 +126,7 @@ public sealed class TenantSmsLogSyncService(
                         upsert.Parameters.Add("@ErrorMessage", SqlDbType.NVarChar, 2000).Value = (object?)errorMessage ?? DBNull.Value;
                         upsert.Parameters.Add("@SentAt", SqlDbType.DateTime2).Value = (object?)sentAt ?? DBNull.Value;
                         upsert.Parameters.Add("@ProviderCode", SqlDbType.NVarChar, 100).Value = (object?)log.ProviderCode ?? DBNull.Value;
-                        upsert.Parameters.Add("@ProviderStatus", SqlDbType.Int).Value = (object?)log.ProviderStatus ?? DBNull.Value;
+                        upsert.Parameters.Add("@ProviderStatus", SqlDbType.Int).Value = DBNull.Value;
                         await upsert.ExecuteNonQueryAsync(ct);
                     }
 
@@ -168,25 +163,18 @@ public sealed class TenantSmsLogSyncService(
         }
     }
 
-    private static string MapTenantStatus(byte submissionState, byte deliveryState, string eventType)
+    private static string MapTenantStatus(byte submissionState, string eventType)
     {
         if (submissionState == 1) return "Sending";
         if (submissionState == 4) return "Unknown";
         if (submissionState == 3 || eventType is "ProviderRejected" or "InsufficientBalance" or "WalletReservationFailed" or "ReminderCancelled" or "JobFailed")
             return "Failed";
-        if (submissionState != 2) return "Pending";
-        return deliveryState switch
-        {
-            2 => "Delivered",
-            3 => "Failed",
-            0 or 1 or 4 or 5 => "Sent",
-            _ => "Sent"
-        };
+        if (submissionState == 2) return "Sent";
+        return "Pending";
     }
 
     private static bool IsErrorEvent(string eventType) => eventType is
-        "ProviderRejected" or "SubmissionUnknown" or "Undelivered" or
-        "DeliveryUnknown" or "DeliveryUnconfirmed" or "DeliveryCheckUnconfirmed" or
+        "ProviderRejected" or "SubmissionUnknown" or
         "ReminderCancelled" or "InsufficientBalance" or "WalletReservationFailed" or "JobFailed" or "WalletReleased" or "WalletNeedsReview" or
         "ManualSubmissionConfirmedRejected";
 
