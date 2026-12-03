@@ -186,7 +186,7 @@ public sealed class CentralJobPublisher(SqlConnectionFactory centralConnections)
         var providerRejected = submissionState == 3;
         var confirmedUndelivered = submissionState == 2 && deliveryState == 3;
         var insufficientBalance = submissionState == 0 && billingStatus == 3 && walletState == 0 &&
-            string.Equals(walletLastError, "InsufficientBalance", StringComparison.OrdinalIgnoreCase);
+            walletLastError?.StartsWith("InsufficientBalance", StringComparison.OrdinalIgnoreCase) == true;
         if (ambiguous && !confirmAmbiguous)
             throw new InvalidOperationException("Ambiguous SMS retry requires explicit confirmation.");
         if ((!ambiguous && !providerRejected && !confirmedUndelivered && !insufficientBalance) ||
