@@ -151,11 +151,12 @@ public sealed class CentralJobPublisher(SqlConnectionFactory centralConnections)
         byte submissionState;
         byte deliveryState;
         byte walletState;
+        byte billingStatus;
         long sourceTenantDatabaseId;
 
         await using (var source = new SqlCommand("""
             SELECT Mobile, Message, ProviderCode, SubmissionState, DeliveryState,
-                   WalletState, TenantDatabaseId
+                   WalletState, BillingStatus, TenantDatabaseId
             FROM dbo.SmsMessages WITH (UPDLOCK, HOLDLOCK)
             WHERE SmsMessageId = @SmsMessageId AND TenantId = @TenantId;
             """, connection, transaction))
@@ -172,7 +173,8 @@ public sealed class CentralJobPublisher(SqlConnectionFactory centralConnections)
             submissionState = reader.GetByte(3);
             deliveryState = reader.GetByte(4);
             walletState = reader.GetByte(5);
-            sourceTenantDatabaseId = reader.IsDBNull(6) ? 0 : reader.GetInt64(6);
+            billingStatus = reader.GetByte(6);
+            sourceTenantDatabaseId = reader.IsDBNull(7) ? 0 : reader.GetInt64(7);
         }
 
         if (sourceTenantDatabaseId != tenantDatabaseId)
@@ -181,14 +183,18 @@ public sealed class CentralJobPublisher(SqlConnectionFactory centralConnections)
         var ambiguous = submissionState == 4;
         var providerRejected = submissionState == 3;
         var confirmedUndelivered = submissionState == 2 && deliveryState == 3;
+        var insufficientBalance = submissionState == 0 && billingStatus == 3 && walletState == 0;
         if (ambiguous && !confirmAmbiguous)
             throw new InvalidOperationException("Ambiguous SMS retry requires explicit confirmation.");
-        if ((!ambiguous && !providerRejected && !confirmedUndelivered) || walletState is not (2 or 3 or 5))
+        if ((!ambiguous && !providerRejected && !confirmedUndelivered && !insufficientBalance) ||
+            (!insufficientBalance && walletState is not (2 or 3 or 5)))
             throw new InvalidOperationException("Source SMS is not eligible for manual retry or wallet finalization is incomplete.");
 
         var sourceDescription = ambiguous
             ? $"Operator confirmed manual retry for ambiguous source SMS {sourceSmsMessageId}; possible duplicate delivery was acknowledged."
-            : $"Manual retry requested for source SMS {sourceSmsMessageId}.";
+            : insufficientBalance
+                ? $"Operator requested manual retry for insufficient-balance source SMS {sourceSmsMessageId}."
+                : $"Manual retry requested for source SMS {sourceSmsMessageId}.";
         await using (var sourceLog = new SqlCommand("""
             INSERT dbo.SmsLogs(SmsMessageId, ProviderCode, EventType, Description)
             VALUES(@SmsMessageId, @ProviderCode, N'ManualRetryQueued', @Description);
