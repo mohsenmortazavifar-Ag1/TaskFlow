@@ -137,7 +137,7 @@ public sealed class SmsWalletRepository(IOptions<TenantRegistryOptions> options)
             reader.IsDBNull(2) ? null : reader.GetString(2));
     }
 
-    public async Task<long> FinalizeAsync(Guid reservationId, bool capture, CancellationToken ct)
+    public async Task<long> FinalizeAsync(Guid reservationId, bool capture, CancellationToken ct, string? description = null)
     {
         await using var connection = new SqlConnection(ConnectionString);
         await connection.OpenAsync(ct);
@@ -148,8 +148,8 @@ public sealed class SmsWalletRepository(IOptions<TenantRegistryOptions> options)
         };
         var action = capture ? "Capture" : "Release";
         command.Parameters.Add("@ReservationId", SqlDbType.UniqueIdentifier).Value = reservationId;
-        command.Parameters.Add("@Action", SqlDbType.NVarChar, 10).Value = action;
-        command.Parameters.Add("@IdempotencyKey", SqlDbType.NVarChar, 200).Value =
+        command.Parameters.Add("@Action", SqlDbType.NVarChar, 20).Value = action;
+        command.Parameters.Add("@IdempotencyKey", SqlDbType.NVarChar, 400).Value =
             $"sms-{action.ToLowerInvariant()}:{reservationId:N}";
 
         await using var reader = await command.ExecuteReaderAsync(ct);

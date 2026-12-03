@@ -20,7 +20,6 @@ public sealed class SendSmsHandler(
     TenantSqlConnectionFactory tenantConnections,
     TenantDatabaseLock tenantLock,
     ISmsGateway gateway,
-    IOptions<SmsDeliveryOptions> deliveryOptions,
     IOptions<SmsBillingOptions> billingOptions,
     ILogger<SendSmsHandler> logger) : IJobHandler
 {
@@ -133,7 +132,7 @@ public sealed class SendSmsHandler(
         }
 
         // Any non-pending state is a hard no-resend guard. Sending/Unknown requires
-        // reconciliation; Accepted is handled only by the delivery checker.
+        // reconciliation; Accepted is terminal and must never be submitted again.
         if (submissionState != 0)
         {
             logger.LogWarning(
@@ -285,7 +284,7 @@ public sealed class SendSmsHandler(
                     var isInsufficientBalance = error.StartsWith("InsufficientBalance", StringComparison.OrdinalIgnoreCase);
                     var eventType = isInsufficientBalance ? "InsufficientBalance" : "WalletReservationFailed";
                     var userDescription = isInsufficientBalance
-                        ? "اعتبار کیف پول پیامک کافی نیست. لطفاً کیف پول پیامک را شارژ کنید. پس از تأیید شارژ و کافی‌شدن موجودی، پیامک به‌صورت خودکار برای ارسال مجدد در صف قرار می‌گیرد."
+                        ? "اعتبار کیف پول پیامک کافی نیست. لطفاً کیف پول پیامک را شارژ کنید؛ پس از شارژ، برای ارسال مجدد باید پیامک را به‌صورت دستی از سوابق پیامک انتخاب کنید."
                         : "رزرو اعتبار کیف پول پیامک انجام نشد. لطفاً موجودی کیف پول و وضعیت آن را بررسی کنید یا با پشتیبانی تماس بگیرید.";
                     await using var failBilling = new SqlCommand("""
                         UPDATE dbo.SmsMessages
@@ -402,11 +401,7 @@ public sealed class SendSmsHandler(
             return;
         }
 
-        var hasProviderId = !string.IsNullOrWhiteSpace(result.ProviderMessageId);
-        var firstCheckDelay = Math.Clamp(deliveryOptions.Value.FirstCheckDelaySeconds, 30, 3600);
-        var acceptedDescription = hasProviderId
-            ? "ParsGreen accepted the SMS request. Delivery has not yet been confirmed."
-            : "ParsGreen accepted the SMS request but returned no ReqID; delivery tracking is unavailable.";
+        var acceptedDescription = "ParsGreen returned R_Success=true; the SMS is considered successfully sent.";
 
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(cancellationToken);
         try
@@ -417,13 +412,9 @@ public sealed class SendSmsHandler(
                     SubmissionState = 2,
                     ProviderMessageId = @ProviderMessageId,
                     AcceptedAt = SYSUTCDATETIME(),
-                    DeliveryState = CASE WHEN @HasProviderId = 1 THEN 1 ELSE 5 END,
-                    NextDeliveryCheckAt = CASE
-                        WHEN @HasProviderId = 1 THEN DATEADD(SECOND, @FirstCheckDelaySeconds, SYSUTCDATETIME())
-                        ELSE NULL
-                    END,
-                    LastError = CASE WHEN @HasProviderId = 1 THEN NULL
-                        ELSE N'Accepted by ParsGreen, but ReqID was not returned; CheckDelivery cannot be called.' END
+                    DeliveryState = 0,
+                    NextDeliveryCheckAt = NULL,
+                    LastError = NULL
                 WHERE SmsMessageId = @SmsMessageId
                   AND TenantId = @TenantId
                   AND SubmissionState = 1;
@@ -443,8 +434,6 @@ public sealed class SendSmsHandler(
                 (object?)sms.ProviderCode ?? DBNull.Value;
             update.Parameters.Add("@ProviderMessageId", SqlDbType.NVarChar, 300).Value =
                 (object?)result.ProviderMessageId ?? DBNull.Value;
-            update.Parameters.Add("@HasProviderId", SqlDbType.Bit).Value = hasProviderId;
-            update.Parameters.Add("@FirstCheckDelaySeconds", SqlDbType.Int).Value = firstCheckDelay;
             update.Parameters.Add("@Description", SqlDbType.NVarChar, 1000).Value = acceptedDescription;
             await update.ExecuteNonQueryAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);

@@ -89,10 +89,20 @@ Migrationهای 001 تا 011 به‌صورت دستی روی Tenant DB اجرا 
 - `database/008_sms_idempotency_billing_foundation.sql`
 - `database/009_sms_tenant_database_reference.sql`
 - `database/010_sms_tenant_log_outbox.sql`
+- `database/012_sms_wallet_billing_execution.sql`
+- `database/013_sms_billing_recovery_and_audit.sql`
+
+Migrationهای 012 و 013 برای فعال‌سازی رزرو/نهایی‌سازی اعتبار کیف پول، بازیابی خطاهای مالی و ثبت هزینه واقعی تأییدشده از صورت‌حساب سرویس‌دهنده لازم‌اند. پیش از Deploy این نسخه Worker، Migration متناظر MasterRepair با نام `20261201_sms_wallet_ambiguous_capture.sql` نیز باید روی دیتابیس `Repair_Master` اجرا شده باشد؛ این Migration قرارداد Stored Procedure نهایی‌سازی رزرو را با Worker هماهنگ می‌کند.
 
 برای دیتابیس‌های قدیمی که Migrationهای تاریخی `005_tenant_reminder_sync.sql` یا `007_reminder_schedule_occurrence_count.sql` را اجرا کرده‌اند، پس از اطمینان از انتقال داده‌های موردنیاز به دیتابیس Tenant، `database/011_archive_legacy_central_reminders.sql` را اجرا کنید. این Migration جداول Projection مرکزی و وضعیت Sync قدیمی را با حفظ داده‌ها به نام‌های Archive تغییر می‌دهد. Migrationهای 005 و 007 تاریخی‌اند و نباید در نصب تازه اجرا شوند؛ Schema مرکزی جدید دیگر جدول Reminder نمی‌سازد.
 
-Billing در این نسخه فعال نیست؛ فیلدهای قیمت و هزینه صرفاً برای ثبت Snapshot در نسخه آتی آماده شده‌اند. Migration مرکزی 010 ستون‌های retry/sync تاریخچه پیامک را اضافه می‌کند.
+Billing پیامک در این نسخه فعال است. Worker پیش از Dispatch اعتبار Tenant را با یک Reservation مستقل رزرو می‌کند؛ نتیجه قطعی رد سرویس‌دهنده باعث Release می‌شود و Capture عملیات مالی با کلید idempotency مستقل انجام می‌شود. برای نتیجه مبهم (`SubmissionState=4`) طبق سیاست تأییدشده، Reservation به‌صورت خودکار Capture می‌شود، اما وضعیت پذیرش/تحویل همچنان نامشخص می‌ماند و پیامک هرگز به‌صورت خودکار دوباره ارسال نمی‌شود. این Capture به معنی تأیید پذیرش یا تحویل از طرف ParsGreen نیست.
+
+Retry خودکار کمبود اعتبار فقط برای پیامکی مجاز است که هنوز Dispatch نشده (`SubmissionState=0` و `WalletState=0`). Retry دستیِ پیامک‌های ردشده یا دارای نتیجه نامشخص باید از سمت سامانه عملیاتی با ایجاد یک `SmsMessage` جدید، Job جدید و Reservation جدید انجام شود؛ رکورد قبلی نباید Reset یا دوباره به صف ارسال برگردانده شود. پیامک دارای نتیجه نامشخص را صرفاً با Job جدید روی همان `SmsMessageId` ارسال نکنید.
+
+وضعیت Tenant history برای رویداد `WalletCapturedAmbiguous` عمداً `Pending` باقی می‌ماند تا قرارداد Status قدیمی تغییر نکند؛ مصرف‌کننده تاریخچه باید با استفاده از `EventType` آن را با عنوان «نتیجه ارسال نامشخص» نمایش دهد، نه «در انتظار ارسال». `SentAt` و `ProviderMessageId` نیز در این حالت خالی می‌مانند.
+
+هزینه واقعی Provider فقط از صورت‌حساب/گزارش رسمی ParsGreen قابل ثبت است؛ از تعرفه Tenant، تعداد Segment یا Capture کیف پول نباید به‌عنوان هزینه واقعی Provider نتیجه‌گیری شود. Migration مرکزی 010 ستون‌های همگام‌سازی تاریخچه پیامک را اضافه می‌کند.
 
 ## محدودیت‌ها و راه‌اندازی
 - Outbox انتقال at-least-once با ثبت مرکزی idempotent فراهم می‌کند؛ ارسال SMS به Provider دقیقاً یک‌بار تضمین نمی‌شود.
