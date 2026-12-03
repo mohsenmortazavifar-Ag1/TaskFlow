@@ -284,7 +284,7 @@ public sealed class SendSmsHandler(
                     var isInsufficientBalance = error.StartsWith("InsufficientBalance", StringComparison.OrdinalIgnoreCase);
                     var eventType = isInsufficientBalance ? "InsufficientBalance" : "WalletReservationFailed";
                     var userDescription = isInsufficientBalance
-                        ? "اعتبار کیف پول پیامک کافی نیست. لطفاً کیف پول پیامک را شارژ کنید. پس از تأیید شارژ و کافی‌شدن موجودی، پیامک به‌صورت خودکار برای ارسال مجدد در صف قرار می‌گیرد."
+                        ? "اعتبار کیف پول پیامک کافی نیست. لطفاً کیف پول پیامک را شارژ کنید؛ پس از شارژ، برای ارسال مجدد باید پیامک را به‌صورت دستی از سوابق پیامک انتخاب کنید."
                         : "رزرو اعتبار کیف پول پیامک انجام نشد. لطفاً موجودی کیف پول و وضعیت آن را بررسی کنید یا با پشتیبانی تماس بگیرید.";
                     await using var failBilling = new SqlCommand("""
                         UPDATE dbo.SmsMessages
