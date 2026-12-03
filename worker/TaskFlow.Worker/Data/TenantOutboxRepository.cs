@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json;
 using Microsoft.Data.SqlClient;
 using TaskFlow.Worker.Models;
 
@@ -68,12 +69,14 @@ public sealed class TenantOutboxRepository
     {
         var errorText = error.ToString();
         if (errorText.Length > 2000) errorText = errorText[..2000];
+        // Validation and malformed payload failures are permanent; retrying the same event cannot fix them.
+        var permanentFailure = error is InvalidOperationException or ArgumentException or FormatException or JsonException;
 
         await using var command = new SqlCommand("""
             UPDATE notification.OutboxMessages
-               SET Status = CASE WHEN AttemptCount >= MaxAttempts THEN 3 ELSE 0 END,
+               SET Status = CASE WHEN @PermanentFailure = 1 OR AttemptCount >= MaxAttempts THEN 3 ELSE 0 END,
                    NextAttemptAt = CASE
-                       WHEN AttemptCount >= MaxAttempts THEN NULL
+                       WHEN @PermanentFailure = 1 OR AttemptCount >= MaxAttempts THEN NULL
                        ELSE DATEADD(SECOND,
                            CASE WHEN AttemptCount >= 9 THEN 3600
                                 ELSE CONVERT(int, POWER(CAST(2 AS int),
@@ -84,6 +87,7 @@ public sealed class TenantOutboxRepository
                    LockedBy = NULL, LockedUntil = NULL
              WHERE OutboxId = @OutboxId AND Status = 1 AND LockedBy = @WorkerId;
             """, connection);
+        command.Parameters.Add("@PermanentFailure", SqlDbType.Bit).Value = permanentFailure;
         command.Parameters.Add("@OutboxId", SqlDbType.BigInt).Value = message.OutboxId;
         command.Parameters.Add("@WorkerId", SqlDbType.NVarChar, 150).Value = workerId;
         command.Parameters.Add("@Error", SqlDbType.NVarChar, 2000).Value = errorText;
