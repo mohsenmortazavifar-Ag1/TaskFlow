@@ -165,6 +165,7 @@ public sealed class TenantSmsLogSyncService(
 
     private static string MapTenantStatus(byte submissionState, string eventType)
     {
+        if (eventType == "ManualRetryQueued") return "Pending";
         if (submissionState == 1) return "Sending";
         if (submissionState == 4) return "Unknown";
         if (submissionState == 3 || eventType is "ProviderRejected" or "InsufficientBalance" or "WalletReservationFailed" or "ReminderCancelled" or "JobFailed")
