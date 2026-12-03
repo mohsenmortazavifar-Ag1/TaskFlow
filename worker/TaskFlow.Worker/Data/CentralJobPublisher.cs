@@ -152,11 +152,12 @@ public sealed class CentralJobPublisher(SqlConnectionFactory centralConnections)
         byte deliveryState;
         byte walletState;
         byte billingStatus;
+        string? walletLastError;
         long sourceTenantDatabaseId;
 
         await using (var source = new SqlCommand("""
             SELECT Mobile, Message, ProviderCode, SubmissionState, DeliveryState,
-                   WalletState, BillingStatus, TenantDatabaseId
+                   WalletState, BillingStatus, WalletLastError, TenantDatabaseId
             FROM dbo.SmsMessages WITH (UPDLOCK, HOLDLOCK)
             WHERE SmsMessageId = @SmsMessageId AND TenantId = @TenantId;
             """, connection, transaction))
@@ -174,7 +175,8 @@ public sealed class CentralJobPublisher(SqlConnectionFactory centralConnections)
             deliveryState = reader.GetByte(4);
             walletState = reader.GetByte(5);
             billingStatus = reader.GetByte(6);
-            sourceTenantDatabaseId = reader.IsDBNull(7) ? 0 : reader.GetInt64(7);
+            walletLastError = reader.IsDBNull(7) ? null : reader.GetString(7);
+            sourceTenantDatabaseId = reader.IsDBNull(8) ? 0 : reader.GetInt64(8);
         }
 
         if (sourceTenantDatabaseId != tenantDatabaseId)
@@ -183,7 +185,8 @@ public sealed class CentralJobPublisher(SqlConnectionFactory centralConnections)
         var ambiguous = submissionState == 4;
         var providerRejected = submissionState == 3;
         var confirmedUndelivered = submissionState == 2 && deliveryState == 3;
-        var insufficientBalance = submissionState == 0 && billingStatus == 3 && walletState == 0;
+        var insufficientBalance = submissionState == 0 && billingStatus == 3 && walletState == 0 &&
+            string.Equals(walletLastError, "InsufficientBalance", StringComparison.OrdinalIgnoreCase);
         if (ambiguous && !confirmAmbiguous)
             throw new InvalidOperationException("Ambiguous SMS retry requires explicit confirmation.");
         if ((!ambiguous && !providerRejected && !confirmedUndelivered && !insufficientBalance) ||
