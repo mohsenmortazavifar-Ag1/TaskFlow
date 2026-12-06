@@ -30,6 +30,7 @@ Worker یک Process مستقل از Next.js است. راهنمای اجرا، ت
 ## APIهای داخلی
 - `GET /api/health`: بررسی اتصال SQL Server
 - `GET /api/jobs` و `POST /api/jobs`: مدیریت داخلی Jobها با Header `x-taskflow-api-key`
+- `POST /api/tenant-sms-settings`: آماده‌سازی idempotent تنظیمات پیامک Tenant جدید با همان کلید داخلی؛ رکوردهای موجود بدون تغییر حفظ می‌شوند.
 - `GET/POST /api/reminders`, `PATCH/DELETE /api/reminders/{id}`: مدیریت تعریف‌های Reminder
 
 APIهای داخلی Job و Reminder فقط برای Backendهای مورد اعتماد هستند. کلید `TASKFLOW_API_KEY` را هرگز در Frontend یا متغیرهای `NEXT_PUBLIC_*` قرار ندهید. APIهای Reminder مستقیماً دیتابیس عملیاتی Tenant انتخاب‌شده را تغییر می‌دهند.
