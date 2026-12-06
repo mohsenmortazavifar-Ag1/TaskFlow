@@ -16,7 +16,6 @@ else if (OperatingSystem.IsLinux())
 builder.Services.Configure<WorkerOptions>(builder.Configuration.GetSection("Worker"));
 builder.Services.Configure<DatabaseOptions>(builder.Configuration.GetSection("Database"));
 builder.Services.Configure<SmsGatewayOptions>(builder.Configuration.GetSection("SmsGateway"));
-builder.Services.Configure<SmsDeliveryOptions>(builder.Configuration.GetSection("SmsDelivery"));
 builder.Services.Configure<SmsBillingOptions>(builder.Configuration.GetSection("SmsBilling"));
 builder.Services.Configure<OutboxOptions>(builder.Configuration.GetSection("Outbox"));
 builder.Services.Configure<ReminderOptions>(builder.Configuration.GetSection("Reminder"));
@@ -41,7 +40,6 @@ builder.Services.AddSingleton<WorkerHeartbeatService>();
 builder.Services.AddHostedService<WorkerHeartbeatService>(sp => sp.GetRequiredService<WorkerHeartbeatService>());
 builder.Services.AddHostedService<QueuePollingWorker>();
 builder.Services.AddHostedService<ExpiredJobRecoveryService>();
-builder.Services.AddHostedService<SmsDeliveryPollingService>();
 builder.Services.AddHostedService<SmsWalletReconciliationService>();
 
 // Tenant Outbox Dispatcher, Reminder Scheduler and queue consumers share this Worker process.
@@ -53,8 +51,7 @@ builder.Services.AddSingleton<TenantDatabaseLock>();
 builder.Services.AddSingleton<TenantOutboxRepository>();
 builder.Services.AddSingleton<CentralJobPublisher>();
 builder.Services.AddHostedService<OutboxDispatcherService>();
-// Requeue messages that were paused only because the SMS wallet lacked available credit.
-builder.Services.AddHostedService<SmsInsufficientBalanceRetryService>();
+// Insufficient-balance messages remain paused until an operator explicitly requests a new SMS.
 // Reminder definitions and execution cursors are tenant-owned; do not register central projection/scheduler.
 builder.Services.AddHostedService<TenantReminderSchedulerService>();
 // Central SMS delivery events are mirrored to the owning tenant DB with durable retries.

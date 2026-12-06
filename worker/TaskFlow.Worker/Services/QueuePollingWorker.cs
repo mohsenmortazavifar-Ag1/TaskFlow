@@ -106,6 +106,8 @@ public sealed class QueuePollingWorker(
             {
                 await jobs.FailAsync(job.JobId, heartbeat.WorkerId, ex.ToString(),
                     Math.Clamp(options.Value.RetryDelaySeconds, 1, 3600), CancellationToken.None);
+                if (string.Equals(job.JobType, "SendSms", StringComparison.OrdinalIgnoreCase))
+                    await RecordTerminalSmsFailureAsync(job.JobId, ex.Message, CancellationToken.None);
                 if (attemptId.HasValue)
                     await FinishAttemptAsync(attemptId.Value, 2, ex.Message, started, CancellationToken.None);
             }
@@ -119,6 +121,33 @@ public sealed class QueuePollingWorker(
             queueSlots.Release();
             _globalSlots.Release();
         }
+    }
+
+    private async Task RecordTerminalSmsFailureAsync(long jobId, string error, CancellationToken ct)
+    {
+        await using var connection = await jobs.OpenConnectionAsync(ct);
+        await using var command = new SqlCommand("""
+            INSERT dbo.SmsLogs(SmsMessageId, ProviderCode, EventType, Description)
+            SELECT m.SmsMessageId, m.ProviderCode, N'JobFailed', LEFT(@Error, 1000)
+            FROM dbo.SmsMessages m
+            INNER JOIN dbo.Jobs j ON j.JobId = m.JobId
+            WHERE j.JobId = @JobId
+              AND j.JobType = N'SendSms'
+              AND j.Status = 4
+              AND m.SubmissionState = 0
+              AND m.ProviderMessageId IS NULL
+              AND m.AcceptedAt IS NULL
+              AND NOT EXISTS
+              (
+                  SELECT 1 FROM dbo.SmsLogs l
+                  WHERE l.SmsMessageId = m.SmsMessageId
+                    AND l.EventType = N'JobFailed'
+              );
+            """, connection);
+        command.Parameters.Add("@JobId", SqlDbType.BigInt).Value = jobId;
+        command.Parameters.Add("@Error", SqlDbType.NVarChar, 1000).Value =
+            error.Length > 1000 ? error[..1000] : error;
+        await command.ExecuteNonQueryAsync(ct);
     }
 
     private async Task<long> StartAttemptAsync(ClaimedJob job, CancellationToken ct)
