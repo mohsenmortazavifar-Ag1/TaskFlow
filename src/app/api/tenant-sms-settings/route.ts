@@ -7,7 +7,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const schema = z.object({
-  tenantId: z.string().regex(/^[1-9]\\d{0,18}$/),
+  tenantId: z.string().regex(/^[1-9]\d{0,18}$/),
   senderNumber: z.string().trim().min(1).max(30),
 }).strict();
 
